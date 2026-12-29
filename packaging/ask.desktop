@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ASK
+GenericName=Admin Survival Kit
+Comment=Network and Active Directory toolbox
+Comment[fr]=Boîte à outils réseau et Active Directory
+Exec=ask
+Icon=ask
+Terminal=true
+Categories=Network;System;

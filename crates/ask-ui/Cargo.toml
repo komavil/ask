@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "ask-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "ASK web interface (Leptos, client-side rendering in WebAssembly)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+# Interface : navigateur seulement (la logique pure de model.rs / i18n.rs / sample.rs se teste en natif).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3"
+features = [
+  "AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "Clipboard", "console", "Document", "DomRect", "Element",
+  "Event", "EventSource", "EventTarget", "Headers", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement",
+  "HtmlSelectElement", "HtmlTextAreaElement", "KeyboardEvent", "Location", "MediaQueryList", "MessageEvent",
+  "MouseEvent", "Navigator", "ReadableStream", "ReadableStreamDefaultReader", "Request", "RequestCredentials",
+  "RequestInit", "Response", "Storage", "TextDecoder", "TextDecodeOptions", "Url", "WheelEvent", "Window", "PointerEvent",
+  "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollBehavior",
+]
