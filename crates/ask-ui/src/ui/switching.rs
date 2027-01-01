@@ -125,8 +125,8 @@ pub fn boucle() -> impl IntoView {
             match r {
                 Ok(b) => {
                     let res = match b.verdict.as_str() { "loop" => "ko", "warn" => "warn", _ => "ok" };
-                    state::journal("Boucle réseau", "domaine de diffusion local", state::now_ms() - t0, res,
-                        &format!("{} jetons, {} copies, amplification x{:.2}", b.sent, b.received, b.amplification), "");
+                    state::journal("Boucle réseau", &t("domaine de diffusion local"), state::now_ms() - t0, res,
+                        &tp("{s} jetons, {r} copies, amplification x{a}", &[("s", b.sent.to_string()), ("r", b.received.to_string()), ("a", crate::i18n::dec(b.amplification, 2))]), "");
                     bc.set(Some(b));
                     publish();
                 }
@@ -168,7 +168,7 @@ pub fn boucle() -> impl IntoView {
         spawn_local(async move {
             match api::post::<SnmpLoop>("/api/loop/snmp", &body).await {
                 Ok(s) => {
-                    state::journal("Boucle réseau", &format!("{} switch(s) SNMP", s.switches.len()), state::now_ms() - t0, if s.verdict == "loop" { "ko" } else { "ok" }, &format!("verdict {}", s.verdict), "");
+                    state::journal("Boucle réseau", &tp("{n} switch(s) SNMP", &[("n", s.switches.len().to_string())]), state::now_ms() - t0, if s.verdict == "loop" { "ko" } else { "ok" }, &if s.verdict == "loop" { t("boucle détectée") } else { t("aucune boucle") }, "");
                     sn.set(Some(s));
                     publish();
                 }
@@ -314,7 +314,7 @@ pub fn dhcp() -> impl IntoView {
                 Ok(r) => {
                     let res_k = match r.verdict.as_str() { "rogue" => "ko", "none" => "warn", _ => "ok" };
                     let out: String = r.servers.iter().map(|x| format!("{}\t{}\t{}\n", x.server, x.offered, x.host)).collect();
-                    state::journal("DHCP pirate", "domaine de diffusion local", state::now_ms() - t0, res_k, &format!("{} serveur(s)", r.count), &out);
+                    state::journal("DHCP pirate", &t("domaine de diffusion local"), state::now_ms() - t0, res_k, &tp("{n} serveur(s)", &[("n", r.count.to_string())]), &out);
                     state::summarize("dhcp", if r.verdict == "rogue" { "ko" } else { "ok" }, tp("{n} serveurs", &[("n", r.count.to_string())]), u32::from(r.verdict == "rogue"));
                     res.set(Some(r));
                 }
@@ -407,7 +407,7 @@ pub fn findport() -> impl IntoView {
             match api::post::<FindPort>("/api/switch/findport", &body).await {
                 Ok(r) => {
                     let best = r.results.iter().filter(|x| x.ok && !x.port.is_empty()).min_by_key(|x| x.macs_on_port).map(|x| format!("{} {}", x.name, x.port));
-                    state::journal("Trouver un port", &m, state::now_ms() - t0, if r.found { "ok" } else { "warn" }, &best.unwrap_or_else(|| "introuvable".into()), "");
+                    state::journal("Trouver un port", &m, state::now_ms() - t0, if r.found { "ok" } else { "warn" }, &best.unwrap_or_else(|| t("introuvable")), "");
                     res.set(Some(r));
                 }
                 Err(e) => err.set(Some(e.message)),
@@ -476,11 +476,14 @@ pub fn findport() -> impl IntoView {
 
 // ═════════════════════════════════════════════ Santé des ports
 
+fn slow(b: &BadPort) -> bool {
+    b.mbps > 0 && b.mbps <= 10
+}
+
 fn piste(b: &BadPort) -> String {
-    let d = b.detail.to_ascii_lowercase();
-    if b.errors > 0 || d.contains("crc") || d.contains("erreur") {
+    if b.errors > 0 {
         t("câble ou SFP à changer")
-    } else if d.contains("half") || d.contains("10 mbit") {
+    } else if b.half || slow(b) {
         t("autonégociation des deux côtés")
     } else {
         t("à vérifier")
@@ -509,7 +512,7 @@ pub fn sante() -> impl IntoView {
             match api::post::<Switches<SwitchHealth>>("/api/switch/health", &body).await {
                 Ok(r) => {
                     let bad: usize = r.switches.iter().map(|s| s.bad_ports.len()).sum();
-                    state::journal("Santé des ports", &format!("{} switch(s)", r.switches.len()), state::now_ms() - t0, if bad > 0 { "warn" } else { "ok" }, &format!("{bad} port(s) en faute"), "");
+                    state::journal("Santé des ports", &tp("{n} switch(s)", &[("n", r.switches.len().to_string())]), state::now_ms() - t0, if bad > 0 { "warn" } else { "ok" }, &tp("{n} port(s) en faute", &[("n", bad.to_string())]), "");
                     state::summarize("sante", if bad > 0 { "warn" } else { "ok" }, tp("{n} ports", &[("n", bad.to_string())]), 0);
                     res.set(Some(r.switches));
                 }
@@ -554,9 +557,8 @@ pub fn sante() -> impl IntoView {
                                     return view! { <tr class="row-ok"><td>{sw_name(&s.name, &s.ip)}</td><td colspan="6"><span class="st ok">{txt}</span></td></tr> }.into_any();
                                 }
                                 s.bad_ports.iter().map(|b| {
-                                    let d = b.detail.to_ascii_lowercase();
-                                    let half = d.contains("half");
-                                    let slow = d.contains("10 mbit");
+                                    let half = b.half;
+                                    let slow = slow(b);
                                     let crc = b.errors > 0;
                                     view! {
                                         <tr class={if crc { "row-ko" } else { "row-warn" }}>
@@ -564,7 +566,7 @@ pub fn sante() -> impl IntoView {
                                             <td><span class={if crc { "st ko" } else { "st warn" }}>{b.detail.clone()}</span></td>
                                             <td class={if crc { "num ko-t" } else { "num" }}>{int(b.errors)}</td>
                                             <td class:warn-t=half>{if half { "half" } else { "full" }}</td>
-                                            <td class={if slow { "num warn-t" } else { "num" }}>{if slow { "10 Mbit/s" } else { "—" }}</td>
+                                            <td class={if slow { "num warn-t" } else { "num" }}>{if b.mbps > 0 { format!("{} Mbit/s", b.mbps) } else { "—".into() }}</td>
                                             <td class="muted">{piste(b)}</td>
                                         </tr>
                                     }
@@ -602,7 +604,7 @@ pub fn stp() -> impl IntoView {
             match api::post::<Switches<StpInfo>>("/api/switch/stp", &body).await {
                 Ok(r) => {
                     let root = r.switches.iter().find(|s| s.is_root).map(|s| s.name.clone()).unwrap_or_default();
-                    state::journal("Spanning-tree", &format!("{} switch(s)", r.switches.len()), state::now_ms() - t0, "ok", &format!("racine {root}"), "");
+                    state::journal("Spanning-tree", &tp("{n} switch(s)", &[("n", r.switches.len().to_string())]), state::now_ms() - t0, "ok", &tp("racine {r}", &[("r", root.clone())]), "");
                     if !root.is_empty() {
                         state::summarize("stp", "plain", tp("racine {s}", &[("s", root)]), 0);
                     }

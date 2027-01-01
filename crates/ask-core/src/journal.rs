@@ -7,6 +7,7 @@
 //! `ask-journal.jsonl` du dossier de données (une entrée JSON par ligne,
 //! réécrit atomiquement). Aucune donnée ne quitte le poste.
 
+use crate::{msg, Msg};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -31,11 +32,11 @@ pub struct Entry {
     pub target: String,
     pub duration_ms: u64,
     pub result: String,
-    pub summary: String,
+    pub summary: Msg,
     /// `ui` | `scheduler`
     pub origin: String,
     #[serde(default)]
-    pub output: String,
+    pub output: Msg,
 }
 
 /// Entrée proposée (par l'interface ou le planificateur), validée par [`NewEntry::check`].
@@ -46,17 +47,25 @@ pub struct NewEntry {
     pub target: String,
     pub duration_ms: u64,
     pub result: String,
-    pub summary: String,
-    pub output: String,
+    #[serde(deserialize_with = "plain")]
+    pub summary: Msg,
+    #[serde(deserialize_with = "plain")]
+    pub output: Msg,
 }
 
-fn clean_line(field: &str, s: &str, max: usize) -> Result<String> {
+/// Texte reçu de l'API : toujours brut (les codes ne viennent que du moteur).
+fn plain<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Msg, D::Error> {
+    String::deserialize(d).map(Msg::raw)
+}
+
+fn clean_line(field: impl Into<Msg>, s: &str, max: usize) -> Result<String> {
     let s = s.trim();
+    let field = field;
     if s.chars().count() > max {
-        return Err(Error::invalid(format!("{field} : {max} caractères au plus")));
+        return Err(Error::invalid(msg!("journal.too_long", field = field.into(), max = max)));
     }
     if s.chars().any(char::is_control) {
-        return Err(Error::invalid(format!("{field} : caractère de contrôle interdit")));
+        return Err(Error::invalid(msg!("journal.control", field = field.into())));
     }
     Ok(s.to_string())
 }
@@ -77,22 +86,29 @@ impl NewEntry {
     /// Valide et normalise : outil obligatoire, longueurs bornées, résultat connu,
     /// sortie sans caractères de contrôle autres que fin de ligne / tabulation.
     pub fn check(&self) -> Result<NewEntry> {
-        let tool = clean_line("outil", &self.tool, 64)?;
+        let tool = clean_line(msg!("field.tool"), &self.tool, 64)?;
         if tool.is_empty() {
-            return Err(Error::invalid("outil : obligatoire"));
+            return Err(Error::invalid(msg!("journal.tool_required")));
         }
         let result = self.result.trim().to_ascii_lowercase();
         if !RESULTS.contains(&result.as_str()) {
-            return Err(Error::invalid("résultat : ok, warn, ko ou run"));
+            return Err(Error::invalid(msg!("journal.result")));
         }
-        let output: String = self.output.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        // un message à code est écrit par ASK : seuls les textes bruts sont à nettoyer
+        let output = if self.output.id().is_empty() {
+            let s: String = self.output.to_string().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+            Msg::raw(truncate_utf8(&s, MAX_OUTPUT))
+        } else {
+            self.output.clone()
+        };
+        let summary = if self.summary.id().is_empty() { Msg::raw(clean_line(msg!("field.summary"), &self.summary.to_string(), 512)?) } else { self.summary.clone() };
         Ok(NewEntry {
             tool,
-            target: clean_line("cible", &self.target, 256)?,
+            target: clean_line(msg!("field.target"), &self.target, 256)?,
             duration_ms: self.duration_ms.min(7 * 24 * 3600 * 1000),
             result,
-            summary: clean_line("résumé", &self.summary, 512)?,
-            output: truncate_utf8(&output, MAX_OUTPUT),
+            summary,
+            output,
         })
     }
 }
@@ -155,11 +171,11 @@ impl Journal {
     }
 
     pub fn to_jsonl(&self) -> String {
-        self.entries.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect()
+        self.entries.iter().filter_map(|e| serde_json::to_value(e).ok()).map(|v| ask_msg::wire(v).to_string() + "\n").collect()
     }
 
     pub fn parse_jsonl(s: &str) -> Vec<Entry> {
-        s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+        s.lines().filter_map(|l| ask_msg::read(l)).collect()
     }
 }
 
@@ -224,10 +240,11 @@ mod tests {
         assert!(ne("Ping", "bof").check().is_err());
         assert!(ne("Pi\u{7}ng", "ok").check().is_err());
         let mut long = ne("Ping", "OK");
-        long.output = "x".repeat(MAX_OUTPUT + 10) + "\u{1b}";
+        long.output = Msg::raw("x".repeat(MAX_OUTPUT + 10) + "\u{1b}");
         let c = long.check().unwrap();
         assert_eq!(c.result, "ok");
-        assert!(c.output.len() <= MAX_OUTPUT + 4 && !c.output.contains('\u{1b}'));
+        let out = c.output.to_string();
+        assert!(out.len() <= MAX_OUTPUT + 4 && !out.contains('\u{1b}'));
         assert_eq!(truncate_utf8("éé", 3), "é\n…");
     }
 

@@ -6,6 +6,7 @@
 //! DHCP qui divergent entre serveurs (si les rôles sont installés).
 //! Le serveur et le filtre LDAP passent par variables d'environnement.
 
+use crate::msg;
 use crate::{Error, Result};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -61,7 +62,7 @@ pub fn ldap_filter(f: &str) -> Result<(&'static str, &'static str)> {
         "computer" => ("(objectClass=computer)", "(&(isDeleted=TRUE)(objectClass=computer))"),
         "group" => ("(objectClass=group)", "(&(isDeleted=TRUE)(objectClass=group))"),
         "all" => ("(objectClass=*)", "(isDeleted=TRUE)"),
-        _ => return Err(Error::invalid("type d'objet inconnu (user, computer, group, all)")),
+        _ => return Err(Error::invalid(msg!("ad.type_unknown"))),
     })
 }
 
@@ -143,7 +144,7 @@ pub fn parse_rows(out: &str) -> Rows {
 #[cfg(not(windows))]
 pub fn collect(filter: &str) -> Result<Report> {
     ldap_filter(filter)?;
-    Err(Error::unsupported("disponible uniquement depuis un contrôleur de domaine Windows (PowerShell + module ActiveDirectory) — essayer le mode démo"))
+    Err(Error::unsupported(msg!("ad.dc_only")))
 }
 
 #[cfg(windows)]
@@ -155,7 +156,7 @@ pub fn collect(filter: &str) -> Result<Report> {
     let ps = |script: &str, env: &[(&str, &str)]| -> Result<String> {
         let o = proc::powershell(script, env, T)?;
         if !o.success {
-            return Err(Error::failed(format!("requête AD échouée : {} (module ActiveDirectory présent ?)", o.stderr_lossy().trim())));
+            return Err(Error::failed(msg!("ad.query_failed", e = o.stderr_lossy().trim())));
         }
         Ok(o.stdout_lossy())
     };
@@ -166,7 +167,7 @@ pub fn collect(filter: &str) -> Result<Report> {
         .filter(|l| host_ok(l))
         .collect();
     if dcs.is_empty() {
-        return Err(Error::failed("aucun contrôleur de domaine trouvé"));
+        return Err(Error::failed(msg!("ad.no_dc")));
     }
     const Q_LIVE: &str = "$ErrorActionPreference='Stop'; Get-ADObject -Server $env:ASK_SERVER -LDAPFilter $env:ASK_LDAP -Properties objectClass,sAMAccountName,name | ForEach-Object { $n = if ($_.sAMAccountName) { $_.sAMAccountName } else { $_.name }; [Console]::Out.WriteLine($_.objectGUID.ToString() + [char]9 + $_.objectClass + [char]9 + $n) }";
     const Q_DEAD: &str = "$ErrorActionPreference='Stop'; Get-ADObject -Server $env:ASK_SERVER -IncludeDeletedObjects -LDAPFilter $env:ASK_LDAP -Properties objectClass,sAMAccountName,name,msDS-LastKnownRDN | ForEach-Object { $n = if ($_.'msDS-LastKnownRDN') { $_.'msDS-LastKnownRDN' } elseif ($_.sAMAccountName) { $_.sAMAccountName } else { $_.name }; [Console]::Out.WriteLine($_.objectGUID.ToString() + [char]9 + $_.objectClass + [char]9 + $n) }";
@@ -184,7 +185,7 @@ pub fn collect(filter: &str) -> Result<Report> {
                 })
             })
             .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| (Err(Error::failed("erreur interne")), Vec::new()))).unzip()
+        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| (Err(Error::failed(msg!("common.internal"))), Vec::new()))).unzip()
     });
     let live: Vec<Rows> = live.into_iter().collect::<Result<_>>()?;
     let objects = diff_objects(&dcs, &live, &dead);
@@ -234,10 +235,10 @@ pub fn collect(filter: &str) -> Result<Report> {
                 parse_rows(&ps(Q_DHCP, &[("ASK_SERVER", s)]).unwrap_or_default())
                     .into_iter()
                     .map(|(kind, id, name)| {
-                        let (label, key) = if kind == "scope" { ("étendue", format!("scope|{id}")) } else { ("réservation", format!("resv|{id}")) };
+                        let (label, key) = if kind == "scope" { (msg!("dhcp.scope"), format!("scope|{id}")) } else { (msg!("dhcp.reservation"), format!("resv|{id}")) };
                         let mut m = Map::new();
                         m.insert("name".into(), (if name.is_empty() { id.clone() } else { format!("{name} ({id})") }).into());
-                        m.insert("kind".into(), label.into());
+                        m.insert("kind".into(), serde_json::to_value(label).unwrap_or_default());
                         (key, m)
                     })
                     .collect()
@@ -257,11 +258,13 @@ pub fn demo(filter: &str) -> Result<Report> {
     let o = |n: &str, t: &str, p: &[&str], d: &[&str], a: &[&str]| Obj { name: n.into(), kind: t.into(), present: s(p), deleted: s(d), absent: s(a), nature: "" }.classify();
     let all = vec![
         o("j.martin", "user", &["dc-03"], &["dc-01", "dc-02"], &["dc-04"]),
-        o("stagiaire-2026", "user", &["dc-01"], &[], &["dc-02", "dc-03", "dc-04"]),
-        o("pc-compta-07", "computer", &["dc-01", "dc-03"], &[], &["dc-02", "dc-04"]),
+        o("temp-2026", "user", &["dc-01"], &[], &["dc-02", "dc-03", "dc-04"]),
+        o("pc-07", "computer", &["dc-01", "dc-03"], &[], &["dc-02", "dc-04"]),
         o("gg-finance", "group", &["dc-02", "dc-03", "dc-04"], &["dc-01"], &[]),
     ];
     let v = |j: &str| serde_json::from_str::<Value>(j).unwrap_or(Value::Null);
+    let mut resv = v(r#"{"name":"203.0.113.40 → print-02","scope":"203.0.113.0/24","present":["dc-01"],"missing":["dc-02"]}"#);
+    resv["kind"] = serde_json::to_value(msg!("dhcp.reservation")).unwrap_or_default();
     Ok(Report {
         dcs: s(&["dc-01", "dc-02", "dc-03", "dc-04"]),
         objects: all.into_iter().filter(|x| filter == "all" || x.kind == filter).collect(),
@@ -273,7 +276,7 @@ pub fn demo(filter: &str) -> Result<Report> {
         dhcp: Section {
             available: true,
             servers: Some(s(&["dc-01", "dc-02"])),
-            diffs: vec![v(r#"{"name":"203.0.113.40 → imp-2e-etage","kind":"réservation","scope":"203.0.113.0/24","present":["dc-01"],"missing":["dc-02"]}"#)],
+            diffs: vec![resv],
         },
     })
 }
@@ -317,7 +320,7 @@ mod tests {
         let all = demo("all").unwrap().objects;
         assert_eq!(all.len(), 4);
         let nat = |n: &str| all.iter().find(|o| o.name == n).unwrap().nature;
-        assert_eq!((nat("j.martin"), nat("stagiaire-2026")), ("residual", "creation"));
+        assert_eq!((nat("j.martin"), nat("temp-2026")), ("residual", "creation"));
         assert!(demo("x').Delete()").is_err());
         assert!(serde_json::to_string(&c).unwrap().contains("\"type\":\"computer\""));
         assert_eq!(parse_rows("a\tb\tc d\nbad\n"), vec![("a".into(), "b".into(), "c d".into())]);

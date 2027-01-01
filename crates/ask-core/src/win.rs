@@ -5,6 +5,7 @@
 
 #![allow(clippy::upper_case_acronyms)]
 
+use crate::msg;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::raw::c_void;
@@ -79,7 +80,7 @@ impl Icmp {
         // SAFETY: appel FFI sans argument ; le retour est vérifié.
         let handle = unsafe { IcmpCreateFile() };
         if handle.is_null() || handle as isize == -1 {
-            return Err(io::Error::other("IcmpCreateFile a échoué"));
+            return Err(io::Error::other(crate::Error::failed(msg!("win.api", f = "IcmpCreateFile"))));
         }
         Ok(Icmp { handle })
     }
@@ -108,7 +109,7 @@ impl Icmp {
             if err == IP_REQ_TIMED_OUT {
                 return Ok(None);
             }
-            return Err(io::Error::other(format!("IcmpSendEcho a échoué (erreur Windows {err})")));
+            return Err(io::Error::other(crate::Error::failed(msg!("win.echo", err = err))));
         }
         // SAFETY: n > 0 → au moins une structure ICMP_ECHO_REPLY écrite au début
         // du tampon, aligné sur 8 octets (Vec<u64>).
@@ -208,7 +209,7 @@ impl RawIcmp {
             let e = unsafe { WSAGetLastError() };
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("socket ICMP brut refusé (code {e}) — lancer ASK en administrateur pour le ping en doublons"),
+                crate::Error::failed(msg!("win.raw", e = e)),
             ));
         }
         let ms: i32 = 250;

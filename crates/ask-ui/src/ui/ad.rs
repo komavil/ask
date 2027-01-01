@@ -176,7 +176,7 @@ fn repl_fetch(r: Repl, is_demo: bool) {
                 state::summarize("repl-short", if fails > 0 { "ko" } else { "ok" }, if fails > 0 { tp("{n} en échec", &[("n", fails.to_string())]) } else { t("à jour") }, 0);
                 state::summarize("ad-info", "plain", tp("{d} DC · {s} sites", &[("d", tp_.dcs.len().to_string()), ("s", sites.len().to_string())]), 0);
                 if !is_demo && !r.auto.get_untracked() {
-                    state::journal("Réplication AD", &format!("{} DC", tp_.dcs.len()), state::now_ms() - t0, if fails > 0 { "ko" } else { "ok" }, &if fails > 0 { format!("{fails} lien(s) en échec") } else { "à jour".into() }, "");
+                    state::journal("Réplication AD", &format!("{} DC", tp_.dcs.len()), state::now_ms() - t0, if fails > 0 { "ko" } else { "ok" }, &if fails > 0 { tp("{n} lien(s) en échec", &[("n", fails.to_string())]) } else { t("à jour") }, "");
                 }
                 r.topo.set(Some(tp_));
                 repl_start_auto(r, is_demo);
@@ -236,12 +236,12 @@ pub fn repl() -> impl IntoView {
         let title = tp("{a} → {b} (TCP 135)", &[("a", to.clone()), ("b", from.clone())]);
         if demo.get_untracked() {
             block.set(Some((title, vec![
-                ("meta", format!("traceroute TCP vers {from}.corp.example (198.51.100.14) port 135, 30 sauts max")),
-                ("", "  1   192.0.2.254        0,6 ms".into()),
-                ("", "  2   203.0.113.202        3,1 ms   (lien inter-sites)".into()),
+                ("meta", tp("traceroute TCP vers {h} port 135, 30 sauts max", &[("h", format!("{from}.corp.example (198.51.100.14)"))])),
+                ("", format!("  1   192.0.2.254        {} ms", dec(0.6, 1))),
+                ("", format!("  2   203.0.113.202      {} ms   {}", dec(3.1, 1), t("(lien inter-sites)"))),
                 ("", "  3   *".into()),
                 ("", "  4   *".into()),
-                ("err", "⛔ blocage après le saut 2 (203.0.113.202) : TCP 135 n'atteint pas 198.51.100.14 — pare-feu inter-sites ?".into()),
+                ("err", format!("⛔ {}", t("blocage après le saut 2 (203.0.113.202) : TCP 135 n'atteint pas 198.51.100.14 — pare-feu inter-sites ?"))),
             ], Some("ko"))));
             return;
         }
@@ -432,7 +432,7 @@ pub fn diag() -> impl IntoView {
                             for part in it.dc.split(['→', ',']) {
                                 let k = dc_key(part);
                                 if !k.is_empty() && !k.contains(' ') {
-                                    by_dc.entry(k).or_default().push((sev.to_string(), format!("{} : {}", t(&c.label), it.detail)));
+                                    by_dc.entry(k).or_default().push((sev.to_string(), format!("{} : {}", t(&c.label), it.detail.clone())));
                                 }
                             }
                         }
@@ -443,8 +443,8 @@ pub fn diag() -> impl IntoView {
                     state::summarize("diag", if ko > 0 { "ko" } else if warn > 0 { "warn" } else { "ok" }, tp("problèmes · {w} à surveiller", &[("w", warn.to_string())]), ko as u32);
                     state::summarize("diag-short", if ko > 0 { "ko" } else { "ok" }, tp("{n} problèmes", &[("n", ko.to_string())]), 0);
                     if !is_demo {
-                        let out: String = list.iter().map(|c| format!("[{}] {}\n{}", c.severity, c.label, c.items.iter().map(|i| format!("  {} : {}\n", i.dc, i.detail)).collect::<String>())).collect();
-                        state::journal("Diagnostic des causes", "tous les DC", state::now_ms() - t0, if ko > 0 { "ko" } else if warn > 0 { "warn" } else { "ok" }, &format!("{ko} problème(s), {warn} à surveiller"), &out);
+                        let out: String = list.iter().map(|c| format!("[{}] {}\n{}", c.severity, t(&c.label), c.items.iter().map(|i| format!("  {} : {}\n", i.dc, i.detail)).collect::<String>())).collect();
+                        state::journal("Diagnostic des causes", &t("tous les DC"), state::now_ms() - t0, if ko > 0 { "ko" } else if warn > 0 { "warn" } else { "ok" }, &tp("{k} problème(s), {w} à surveiller", &[("k", ko.to_string()), ("w", warn.to_string())]), &out);
                     }
                 }
             }
@@ -543,7 +543,7 @@ pub fn objets() -> impl IntoView {
                     let n = r.objects.len() + r.dns.diffs.len() + r.dhcp.diffs.len();
                     state::summarize("objets", if n > 0 { "warn" } else { "ok" }, tp("{n} écarts", &[("n", n.to_string())]), 0);
                     if !is_demo {
-                        state::journal("Objets non répliqués", &format!("{} DC · {k}", r.dcs.len()), state::now_ms() - t0, if n > 0 { "warn" } else { "ok" }, &format!("{n} écart(s)"), "");
+                        state::journal("Objets non répliqués", &format!("{} DC · {k}", r.dcs.len()), state::now_ms() - t0, if n > 0 { "warn" } else { "ok" }, &tp("{n} écart(s)", &[("n", n.to_string())]), "");
                     }
                     res.set(Some(r));
                 }
@@ -730,7 +730,7 @@ pub fn reparer() -> impl IntoView {
                 state::task_end("reparer");
                 let out = lines.with_untracked(|l| l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join("\n"));
                 let ok = result.get_untracked().map(|r| r.0).unwrap_or(false);
-                state::journal("Réparation", &format!("{d2} · {}", cmd_shown.get_untracked()), state::now_ms() - t0, if ok { "ok" } else { "ko" }, if ok { "terminé" } else { "échec ou arrêt" }, &out);
+                state::journal("Réparation", &format!("{d2} · {}", cmd_shown.get_untracked()), state::now_ms() - t0, if ok { "ok" } else { "ko" }, &if ok { t("terminé") } else { t("échec ou arrêt") }, &out);
             }
             _ => {}
         });

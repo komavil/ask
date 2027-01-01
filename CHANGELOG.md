@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- **Examples**: the sample data of every tool is now in English in the English interface, and so are the test names of the email digest
+- **English**: results, errors, exports and emails are now fully in English in the English interface; the language of the emails is set in "Email digest"
+- **Run log**: the "Next" button shows its name again
+
 ## [0.0.1-alpha] — 2026-12-29
 
 First version.

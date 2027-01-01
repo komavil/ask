@@ -24,7 +24,7 @@ fn row_mono(k: String, v: String) -> impl IntoView {
 
 pub fn service() -> impl IntoView {
     let a = app();
-    let st = RwSignal::new(None::<(String, bool)>);
+    let st = RwSignal::new(None::<(String, String, bool)>);
     let busy = RwSignal::new(false);
     let port = RwSignal::new("8137".to_string());
     let lan = RwSignal::new(true);
@@ -33,13 +33,13 @@ pub fn service() -> impl IntoView {
     let load = move || {
         spawn_local(async move {
             if let Ok(v) = api::get::<Value>("/api/service/status").await {
-                st.set(Some((v["status"].as_str().unwrap_or("").to_string(), v["supported"].as_bool().unwrap_or(false))));
+                st.set(Some((v["status"].as_str().unwrap_or("").to_string(), v["state"].as_str().unwrap_or("").to_string(), v["supported"].as_bool().unwrap_or(false))));
             }
         });
     };
     load();
-    let supported = move || st.with(|s| s.as_ref().map(|s| s.1).unwrap_or(false));
-    let installed = move || st.with(|s| s.as_ref().map(|s| !s.0.contains("non installé") && s.1).unwrap_or(false));
+    let supported = move || st.with(|s| s.as_ref().map(|s| s.2).unwrap_or(false));
+    let installed = move || st.with(|s| s.as_ref().map(|s| s.1 != "missing" && s.2).unwrap_or(false));
     let run = move |url: &'static str, body: Value, label: String| {
         busy.set(true);
         spawn_local(async move {
@@ -79,9 +79,9 @@ pub fn service() -> impl IntoView {
             </Show>
             <div class="cols-2">
                 <div class="panel"><div class="head">{icon("service")}<h2>{t("État")}</h2>
-                    <span class="right">{move || st.get().map(|(s, sup)| {
-                        let cls = if !sup { "st plain" } else if s.to_lowercase().contains("cours") || s.to_lowercase().contains("running") { "st ok" } else if s.contains("non installé") { "st plain" } else { "st warn" };
-                        view! { <span class=cls>{t(&s)}</span> }
+                    <span class="right">{move || st.get().map(|(s, code, sup)| {
+                        let cls = if !sup || code == "missing" { "st plain" } else if code == "running" { "st ok" } else { "st warn" };
+                        view! { <span class=cls>{s}</span> }
                     })}</span></div>
                     <div class="body"><ul class="spec-list">
                         {row_mono(t("Nom du service"), "ASK".into())}

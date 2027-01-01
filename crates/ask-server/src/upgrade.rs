@@ -15,6 +15,7 @@
 //! l'ancienne version en place si elle ne répond pas. Le compte rendu (`update-result.json`) est relu au
 //! démarrage suivant et affiché par la page Mise à jour.
 
+use ask_core::{msg, Msg};
 use crate::server::{self, Ctrl};
 use ask_core::update::{self, Facts, Mode, Outcome, Staged, Step, UpdError};
 use std::io::{Read, Write};
@@ -91,17 +92,17 @@ pub fn started(h: Option<&Handover>) {
 fn pause() -> Result<(), UpdError> {
     let (tx, rx) = std::sync::mpsc::channel();
     if !server::control(Ctrl::Pause(tx)) {
-        return Err(UpdError::new("handover", "aucun serveur à relayer"));
+        return Err(UpdError::new("handover", msg!("upd.no_server")));
     }
-    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| UpdError::new("handover", "l'écoute ne s'est pas fermée"))
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| UpdError::new("handover", msg!("upd.not_closed")))
 }
 
-fn resume() -> Result<(), String> {
+fn resume() -> Result<(), Msg> {
     let (tx, rx) = std::sync::mpsc::channel();
     if !server::control(Ctrl::Resume(tx)) {
-        return Err("aucun serveur".into());
+        return Err(msg!("upd.no_server"));
     }
-    rx.recv_timeout(Duration::from_secs(20)).map_err(|_| "pas de réponse du serveur".to_string())?
+    rx.recv_timeout(Duration::from_secs(20)).map_err(|_| msg!("upd.no_reply"))?
 }
 
 /// Lance la nouvelle version sur le même port et attend son témoin ; retour arrière complet sinon.
@@ -109,15 +110,15 @@ pub fn handover(exe: &Path, port: u16) -> Result<(), UpdError> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let marker = std::env::temp_dir().join(format!("ask-update-{}-{nanos}.ok", std::process::id()));
     let _ = std::fs::remove_file(&marker);
-    let fail = |detail: String| -> UpdError {
+    let fail = |detail: Msg| -> UpdError {
         let restored = update::rollback(exe);
         let resumed = resume();
         let mut d = detail;
         if let Err(e) = restored {
-            d.push_str(&format!(" ; retour arrière : {e}"));
+            d = msg!("upd.fail_rollback", d = d, e = if e.detail.is_empty() { Msg::raw(e.code) } else { e.detail });
         }
         if let Err(e) = resumed {
-            d.push_str(&format!(" ; écoute : {e}"));
+            d = msg!("upd.fail_listen", d = d, e = e);
         }
         UpdError::new("start-failed", d)
     };
@@ -134,7 +135,7 @@ pub fn handover(exe: &Path, port: u16) -> Result<(), UpdError> {
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => return Err(fail(format!("lancement : {e}"))),
+        Err(e) => return Err(fail(msg!("upd.launch", e = e))),
     };
     let t0 = Instant::now();
     let res = loop {
@@ -142,10 +143,10 @@ pub fn handover(exe: &Path, port: u16) -> Result<(), UpdError> {
             break Ok(());
         }
         if let Ok(Some(st)) = child.try_wait() {
-            break Err(format!("la nouvelle version s'est arrêtée ({st})"));
+            break Err(msg!("upd.stopped", st = st));
         }
         if t0.elapsed() > START_TIMEOUT {
-            break Err("la nouvelle version ne répond pas dans les 30 s".to_string());
+            break Err(msg!("svc.no_answer"));
         }
         std::thread::sleep(Duration::from_millis(200));
     };
@@ -175,7 +176,7 @@ pub fn start_install(port: u16) -> Result<(), UpdError> {
 fn install(port: u16) {
     let f = facts();
     let to = update::status(f).latest.map(|l| l.version).unwrap_or_default();
-    let outcome = |ok: bool, detail: &str| Outcome { ok, from: ask_core::VERSION.into(), to: to.clone(), detail: detail.into(), at: ask_core::journal::now_unix() };
+    let outcome = |ok: bool, detail: Msg| Outcome { ok, from: ask_core::VERSION.into(), to: to.clone(), detail, at: ask_core::journal::now_unix() };
     match update::download_and_stage(f) {
         Err(e) => update::finish(Step::Idle, Some(e)),
         Ok(Staged::Deb(_)) => update::finish(Step::Ready, None),
@@ -194,7 +195,7 @@ fn install(port: u16) {
             _ => {
                 update::set_step(Step::Restarting);
                 // compte rendu lu par la nouvelle version à son démarrage (effacé si elle ne démarre pas)
-                update::write_outcome(&outcome(true, ""));
+                update::write_outcome(&outcome(true, Msg::default()));
                 match handover(&exe, port) {
                     Ok(()) => {
                         update::finish(Step::Done, None);
@@ -202,7 +203,7 @@ fn install(port: u16) {
                         server::control(Ctrl::Exit);
                     }
                     Err(e) => {
-                        update::write_outcome(&outcome(false, &e.detail));
+                        update::write_outcome(&outcome(false, e.detail.clone()));
                         update::load_outcome();
                         update::finish(Step::Idle, Some(e));
                     }
@@ -242,12 +243,12 @@ pub fn healthz(port: u16) -> bool {
 pub fn service_helper(port: u16, from: &str) -> i32 {
     let exe = facts().exe.clone();
     let from = if update::parse_semver(from).is_some() { from.to_string() } else { String::new() };
-    let outcome = |ok: bool, detail: &str| Outcome { ok, from: from.clone(), to: ask_core::VERSION.into(), detail: detail.into(), at: ask_core::journal::now_unix() };
+    let outcome = |ok: bool, detail: Msg| Outcome { ok, from: from.clone(), to: ask_core::VERSION.into(), detail, at: ask_core::journal::now_unix() };
     // la réponse HTTP « installation lancée » part avant l'arrêt du service
     std::thread::sleep(Duration::from_secs(1));
-    update::write_outcome(&outcome(true, ""));
+    update::write_outcome(&outcome(true, Msg::default()));
     let restore = || {
-        update::write_outcome(&outcome(false, "la nouvelle version ne répond pas"));
+        update::write_outcome(&outcome(false, msg!("upd.silent")));
         update::rollback(&exe).is_ok()
     };
     match ask_core::service::restart_after_update(&|| healthz(port), &restore) {
@@ -257,7 +258,7 @@ pub fn service_helper(port: u16, from: &str) -> i32 {
             0
         }
         Err(e) => {
-            update::write_outcome(&outcome(false, &e.message));
+            update::write_outcome(&outcome(false, e.message.clone()));
             log(&format!("{from} → {} : {}", ask_core::VERSION, e.message));
             1
         }

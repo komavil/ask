@@ -6,13 +6,14 @@
 //! destinataire est parti (bouton Stop, onglet fermé, client trop lent) : le
 //! traitement DOIT alors s'arrêter.
 
+use crate::Msg;
 use serde_json::{json, Value};
 
 pub trait Sink {
     fn emit(&mut self, event: &str, data: Value) -> bool;
 
     /// Ligne de texte brut (sortie d'outil, message d'état).
-    fn line(&mut self, text: &str) -> bool {
+    fn line(&mut self, text: &Msg) -> bool {
         self.emit("line", json!({ "text": text }))
     }
 }

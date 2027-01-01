@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Test de port TCP (connexion complète, délai borné).
 
+use crate::msg;
 use serde::Serialize;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -14,7 +15,7 @@ pub struct PortResult {
     /// `open` | `closed` | `filtered` | `error`
     pub state: &'static str,
     pub rtt_ms: Option<f64>,
-    pub message: String,
+    pub message: crate::Msg,
 }
 
 pub fn check(ip: Ipv4Addr, port: u16, timeout: Duration) -> PortResult {
@@ -22,16 +23,16 @@ pub fn check(ip: Ipv4Addr, port: u16, timeout: Duration) -> PortResult {
     let (state, rtt, message) = match TcpStream::connect_timeout(&SocketAddr::new(IpAddr::V4(ip), port), timeout) {
         Ok(_) => {
             let ms = start.elapsed().as_secs_f64() * 1000.0;
-            ("open", Some(crate::ping::round3(ms)), format!("Port {port}/tcp OUVERT sur {ip} ({})", crate::net::fmt_rtt(ms)))
+            ("open", Some(crate::ping::round3(ms)), msg!("port.open", port = port, ip = ip, rtt = crate::net::fmt_rtt(ms)))
         }
         Err(e) => match e.kind() {
             ErrorKind::TimedOut | ErrorKind::WouldBlock => (
                 "filtered",
                 None,
-                format!("Port {port}/tcp sur {ip} : aucune réponse (délai {:.0} s — filtré ou injoignable)", timeout.as_secs_f64()),
+                msg!("port.filtered", port = port, ip = ip, s = format!("{:.0}", timeout.as_secs_f64())),
             ),
-            ErrorKind::ConnectionRefused => ("closed", None, format!("Port {port}/tcp sur {ip} : FERMÉ (connexion refusée)")),
-            _ => ("error", None, format!("Port {port}/tcp sur {ip} : échec ({e})")),
+            ErrorKind::ConnectionRefused => ("closed", None, msg!("port.closed", port = port, ip = ip)),
+            _ => ("error", None, msg!("port.error", port = port, ip = ip, e = e)),
         },
     };
     PortResult { ip: ip.to_string(), port, open: state == "open", state, rtt_ms: rtt, message }

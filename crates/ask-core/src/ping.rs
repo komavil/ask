@@ -3,6 +3,7 @@
 //! Linux : « ping socket » du noyau (SOCK_DGRAM/IPPROTO_ICMP, sysctl
 //! `net.ipv4.ping_group_range`). Windows : IcmpSendEcho.
 
+use crate::msg;
 use crate::stream::Sink;
 use serde::Serialize;
 use serde_json::json;
@@ -74,8 +75,7 @@ mod unix_imp {
                 if matches!(e.raw_os_error(), Some(EACCES) | Some(EPERM)) {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
-                        "sockets ICMP non autorisés pour cet utilisateur. Activer le ping non privilégié : \
-                         sysctl -w net.ipv4.ping_group_range='0 2147483647' (ou lancer en root)",
+                        crate::Error::failed(crate::msg!("ping.denied")),
                     ));
                 }
                 return Err(e);
@@ -227,7 +227,7 @@ mod win_imp {
             if self.raw.is_none() {
                 self.raw = Some(RawIcmp::open()?);
             }
-            let raw = self.raw.as_ref().ok_or_else(|| io::Error::other("socket brut indisponible"))?;
+            let raw = self.raw.as_ref().ok_or_else(|| io::Error::other(crate::Error::failed(crate::msg!("ping.raw"))))?;
             raw.send_echo(self.target, self.ident, seq)?;
             Ok(raw.recv_count(self.ident, seq, window))
         }
@@ -288,7 +288,7 @@ pub fn run(ip: Ipv4Addr, opts: &Options, sink: &mut dyn Sink) -> crate::Result<S
     let mut gone = false;
     while opts.count.is_none_or(|c| sent < c) {
         if Instant::now() >= end {
-            sink.line("arrêt automatique : durée maximale atteinte");
+            sink.line(&msg!("ping.max"));
             break;
         }
         seq = seq.wrapping_add(1);
@@ -299,8 +299,8 @@ pub fn run(ip: Ipv4Addr, opts: &Options, sink: &mut dyn Sink) -> crate::Result<S
                 times.push(rtt);
                 json!({ "seq": seq, "ok": true, "rtt_ms": round3(rtt), "ttl": ttl })
             }
-            Ok(None) => json!({ "seq": seq, "ok": false, "error": "délai dépassé" }),
-            Err(e) => json!({ "seq": seq, "ok": false, "error": e.to_string() }),
+            Ok(None) => json!({ "seq": seq, "ok": false, "error": msg!("ping.timeout") }),
+            Err(e) => json!({ "seq": seq, "ok": false, "error": crate::Error::from(e).message }),
         };
         if !sink.emit("reply", ev) {
             gone = true;

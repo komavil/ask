@@ -3,6 +3,7 @@
 //! encode/décode juste assez de BER/ASN.1 pour parcourir une sous-arborescence.
 //! Toutes les opérations ont un délai par paquet ET un budget global.
 
+use crate::msg;
 use crate::{netpolicy, Error, Result};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -66,14 +67,14 @@ pub fn walk_budget(ip: Ipv4Addr, community: &str, base: &[u32], budget: Duration
     while out.len() < WALK_MAX_ROWS {
         if Instant::now() >= deadline {
             if out.is_empty() {
-                return Err(Error::timeout(format!("SNMP {ip} : délai global dépassé sans réponse")));
+                return Err(Error::timeout(msg!("snmp.timeout_all", ip = ip)));
             }
             break; // résultat partiel
         }
         req_id = req_id.wrapping_add(1);
         let Some((oid, val)) = request(&sock, community, &cur, req_id) else {
             if out.is_empty() {
-                return Err(Error::timeout(format!("SNMP {ip} : pas de réponse (communauté ou accès ?)")));
+                return Err(Error::timeout(msg!("snmp.no_reply", ip = ip)));
             }
             break;
         };

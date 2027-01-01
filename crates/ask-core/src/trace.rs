@@ -4,6 +4,7 @@
 //! tracepath) ; variante TCP SYN pour « où ça bloque ». Windows : IcmpSendEcho
 //! à TTL croissant (façon tracert).
 
+use crate::{msg, Msg};
 use crate::stream::Sink;
 use serde::Serialize;
 use serde_json::json;
@@ -16,12 +17,12 @@ pub struct Hop {
     pub addr: Option<Ipv4Addr>,
     pub rtt_ms: Option<f64>,
     pub reached: bool,
-    pub note: &'static str,
+    pub note: Msg,
 }
 
 impl Hop {
     pub fn none() -> Hop {
-        Hop { addr: None, rtt_ms: None, reached: false, note: "" }
+        Hop { addr: None, rtt_ms: None, reached: false, note: Msg::default() }
     }
 }
 
@@ -44,6 +45,7 @@ pub fn unreach_note(code: u8) -> &'static str {
 #[cfg(unix)]
 mod unix_imp {
     use super::{unreach_note, Hop};
+    use crate::Msg;
     use libc::*;
     use std::io;
     use std::mem;
@@ -127,9 +129,9 @@ mod unix_imp {
             Ok(match read_err_queue(fd.0) {
                 Some((t, code, ip)) if t == ICMP_DEST_UNREACH => {
                     let reached = ip == Some(self.target);
-                    Hop { addr: ip, rtt_ms: Some(rtt), reached, note: if reached { "" } else { unreach_note(code) } }
+                    Hop { addr: ip, rtt_ms: Some(rtt), reached, note: if reached { Msg::default() } else { unreach_note(code).into() } }
                 }
-                Some((_, _, ip)) => Hop { addr: ip, rtt_ms: Some(rtt), reached: false, note: "" },
+                Some((_, _, ip)) => Hop { addr: ip, rtt_ms: Some(rtt), reached: false, note: Msg::default() },
                 None => Hop::none(),
             })
         }
@@ -159,7 +161,7 @@ mod unix_imp {
             let cr = unsafe { connect(fd.0, &d as *const sockaddr_in as *const sockaddr, mem::size_of::<sockaddr_in>() as socklen_t) };
             let reached = |note| Hop { addr: Some(self.target), rtt_ms: Some(start.elapsed().as_secs_f64() * 1000.0), reached: true, note };
             if cr == 0 {
-                return Ok(reached("ouvert"));
+                return Ok(reached(crate::msg!("trace.open")));
             }
             if poll_fd(fd.0, POLLIN | POLLOUT | POLLERR, timeout) <= 0 {
                 return Ok(Hop::none());
@@ -168,17 +170,17 @@ mod unix_imp {
             if let Some((t, code, ip)) = read_err_queue(fd.0) {
                 if t == ICMP_DEST_UNREACH {
                     let r = ip == Some(self.target);
-                    return Ok(Hop { addr: ip, rtt_ms: Some(rtt), reached: r, note: if r { "" } else { unreach_note(code) } });
+                    return Ok(Hop { addr: ip, rtt_ms: Some(rtt), reached: r, note: if r { Msg::default() } else { unreach_note(code).into() } });
                 }
-                return Ok(Hop { addr: ip, rtt_ms: Some(rtt), reached: false, note: "" });
+                return Ok(Hop { addr: ip, rtt_ms: Some(rtt), reached: false, note: Msg::default() });
             }
             let mut soerr: c_int = 0;
             let mut len = mem::size_of::<c_int>() as socklen_t;
             // SAFETY: lecture d'une option entière.
             unsafe { getsockopt(fd.0, SOL_SOCKET, SO_ERROR, &mut soerr as *mut c_int as *mut c_void, &mut len) };
             Ok(match soerr {
-                0 => reached("ouvert"),
-                e if e == ECONNREFUSED => reached("fermé"),
+                0 => reached(crate::msg!("trace.open")),
+                e if e == ECONNREFUSED => reached(crate::msg!("trace.closed")),
                 _ => Hop::none(),
             })
         }
@@ -231,6 +233,7 @@ mod unix_imp {
 #[cfg(windows)]
 mod win_imp {
     use super::Hop;
+    use crate::Msg;
     use crate::win::{status_note, Icmp, IP_SUCCESS, IP_TTL_EXPIRED_TRANSIT};
     use std::io;
     use std::net::Ipv4Addr;
@@ -250,9 +253,9 @@ mod win_imp {
             let ms = timeout.as_millis().min(u128::from(u32::MAX)) as u32;
             Ok(match self.icmp.echo(self.target, ttl, ms)? {
                 None => Hop::none(),
-                Some(r) if r.status == IP_SUCCESS => Hop { addr: Some(r.addr), rtt_ms: Some(f64::from(r.rtt)), reached: true, note: "" },
-                Some(r) if r.status == IP_TTL_EXPIRED_TRANSIT => Hop { addr: Some(r.addr), rtt_ms: Some(f64::from(r.rtt)), reached: false, note: "" },
-                Some(r) => Hop { addr: Some(r.addr), rtt_ms: Some(f64::from(r.rtt)), reached: true, note: status_note(r.status) },
+                Some(r) if r.status == IP_SUCCESS => Hop { addr: Some(r.addr), rtt_ms: Some(f64::from(r.rtt)), reached: true, note: Msg::default() },
+                Some(r) if r.status == IP_TTL_EXPIRED_TRANSIT => Hop { addr: Some(r.addr), rtt_ms: Some(f64::from(r.rtt)), reached: false, note: Msg::default() },
+                Some(r) => Hop { addr: Some(r.addr), rtt_ms: Some(f64::from(r.rtt)), reached: true, note: status_note(r.status).into() },
             })
         }
     }
@@ -266,7 +269,7 @@ pub struct HopInfo {
     pub host: String,
     pub rtt: Vec<f64>,
     pub reached: bool,
-    pub note: String,
+    pub note: Msg,
     pub country: String,
     pub city: String,
     pub lat: String,
@@ -307,12 +310,13 @@ pub fn run(ip: Ipv4Addr, opts: &Options, sink: &mut dyn Sink) -> crate::Result<b
                         info.rtt.push((r * 10.0).round() / 10.0);
                     }
                     if info.note.is_empty() && !h.note.is_empty() {
-                        info.note = h.note.to_string();
+                        info.note = h.note;
                     }
                 }
                 Err(e) => {
-                    sink.emit("error", json!({ "error": e.to_string() }));
-                    return Err(e.into());
+                    let e = crate::Error::from(e);
+                    sink.emit("error", json!({ "error": e.message, "code": e.code() }));
+                    return Err(e);
                 }
             }
         }
@@ -350,9 +354,9 @@ pub fn run(ip: Ipv4Addr, opts: &Options, sink: &mut dyn Sink) -> crate::Result<b
 /// `ip:port` ; le dernier équipement joignable est le candidat du blocage.
 pub fn blockcheck(ip: Ipv4Addr, port: u16, sink: &mut dyn Sink) -> crate::Result<()> {
     #[cfg(unix)]
-    let (mut tracer, kind) = (TcpTracer::new(ip, port)?, format!("TCP SYN port {port}"));
+    let (mut tracer, kind) = (TcpTracer::new(ip, port)?, Msg::raw(format!("TCP SYN port {port}")));
     #[cfg(windows)]
-    let (mut tracer, kind) = (Tracer::new(ip)?, String::from("ICMP (port non testable sans droits administrateur sous Windows)"));
+    let (mut tracer, kind) = (Tracer::new(ip)?, msg!("trace.method_icmp"));
     if !sink.emit("start", json!({ "ip": ip.to_string(), "port": port, "method": kind })) {
         return Ok(());
     }
@@ -376,18 +380,11 @@ pub fn blockcheck(ip: Ipv4Addr, port: u16, sink: &mut dyn Sink) -> crate::Result
         }
     }
     let (verdict, text) = if reached {
-        ("reachable", format!(
-            "{ip} est joignable sur le port {port} : pas de blocage de ce port sur le chemin. \
-             Si la réplication échoue quand même, suspecter le port RPC dynamique (49152-65535) ou un filtrage applicatif."
-        ))
+        ("reachable", msg!("trace.reachable", ip = ip, port = port))
     } else if let Some(a) = last {
-        ("blocked_after", format!(
-            "dernier équipement joignable : {a}. Le blocage du port {port} est probablement entre {a} et {ip} : \
-             vérifier le pare-feu de {a} (ou de l'équipement suivant). Un DROP silencieux ne révèle aucun coupable — \
-             ceci est un candidat, pas une preuve."
-        ))
+        ("blocked_after", msg!("trace.blocked", a = a, port = port, ip = ip))
     } else {
-        ("unknown", "aucun équipement n'a répondu (ICMP probablement filtré tout le long) : impossible de localiser le blocage depuis ici.".to_string())
+        ("unknown", msg!("trace.unknown"))
     };
     sink.emit("verdict", json!({ "verdict": verdict, "last_hop": last.map(|a| a.to_string()), "text": text }));
     Ok(())

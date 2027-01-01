@@ -3,7 +3,7 @@
 
 use super::common::*;
 use crate::api;
-use crate::i18n::{int, t, tp};
+use crate::i18n::{int, lang, t, tp};
 use crate::model::{self, JournalEntry, SchedStatus};
 use crate::state;
 use leptos::prelude::*;
@@ -96,8 +96,8 @@ pub fn synthese() -> impl IntoView {
     let save = move |then_test: bool| {
         busy.set(true);
         let mut body = Map::new();
-        for k in ["smtp", "smtp_port", "ssl", "from", "to", "user", "mail_subject", "mail_enabled", "mail_on_problem", "mail_every_hours"] {
-            body.insert(k.into(), json!(get(k, "")));
+        for k in ["smtp", "smtp_port", "ssl", "from", "to", "user", "mail_subject", "mail_lang", "mail_enabled", "mail_on_problem", "mail_every_hours"] {
+            body.insert(k.into(), json!(get(k, if k == "mail_lang" { lang().code() } else { "" })));
         }
         for (k, _, _, _, def, _) in TESTS {
             body.insert(format!("s_{k}"), json!(get(&format!("s_{k}"), "0")));
@@ -169,8 +169,12 @@ pub fn synthese() -> impl IntoView {
                                 <span class="aide">{move || if pass_set.get() { t("Défini. Laisser vide pour ne pas le changer ; jamais réaffiché.") } else { t("Aucun mot de passe enregistré.") }}</span></div>
                             {text("m-f", "from", t("De"), true)}
                             <div class="form-row"><label for="m-t">{t("À")}</label><input id="m-t" class="input mono" autocomplete="off" prop:value=move || get("to", "") on:input=move |e| set("to", event_target_value(&e))/><span class="aide">{t("Plusieurs adresses séparées par des virgules.")}</span></div>
-                            <div class="form-row wide"><label for="m-o">{t("Objet")}" "<span class="opt">{t("(facultatif)")}</span></label><input id="m-o" class="input" autocomplete="off" prop:value=move || get("mail_subject", "") on:input=move |e| set("mail_subject", event_target_value(&e))/>
-                                <span class="aide">{t("Vide = généré, ex. « [ASK] srv-app-01 — 2 problème(s) ».")}</span></div></div></div></div>
+                            <div class="form-row wide"><label for="m-o">{t("Objet de l'email")}" "<span class="opt">{t("(facultatif)")}</span></label><input id="m-o" class="input" autocomplete="off" prop:value=move || get("mail_subject", "") on:input=move |e| set("mail_subject", event_target_value(&e))/>
+                                <span class="aide">{t("Vide = généré, ex. « [ASK] srv-app-01 — 2 problème(s) ».")}</span></div>
+                            <div class="form-row"><label for="m-l">{t("Langue de l'email")}</label>
+                                <select id="m-l" class="input w-sm" on:change=move |e| set("mail_lang", event_target_value(&e))>
+                                    {[("fr", "Français"), ("en", "English")].into_iter().map(|(c, n)| view! { <option value=c selected=move || get("mail_lang", lang().code()) == c>{n}</option> }).collect_view()}
+                                </select></div></div></div></div>
                     <div class="panel"><div class="head">{icon("clock")}<h2>{t("Envoi")}</h2></div><div class="body" style="display:flex;flex-direction:column;gap:12px">
                         <div class="form-line"><div class="form-row"><label for="m-e">{t("Résumé toutes les")}</label>
                             <select id="m-e" class="input w-sm" on:change=move |e| set("mail_every_hours", event_target_value(&e))>
@@ -298,7 +302,7 @@ pub fn journal() -> impl IntoView {
         let o = origin.get();
         entries.with(|l| {
             l.iter()
-                .filter(|e| needle.is_empty() || model::fold(&format!("{} {} {}", e.tool, e.target, e.summary)).contains(&needle))
+                .filter(|e| needle.is_empty() || model::fold(&format!("{} {} {}", tool_label(&e.tool), e.target, e.summary)).contains(&needle))
                 .filter(|e| tl.is_empty() || e.tool == tl)
                 .filter(|e| match r.as_str() {
                     "pb" => e.result == "ko" || e.result == "warn",
@@ -326,7 +330,7 @@ pub fn journal() -> impl IntoView {
         let header: Vec<&str> = header.iter().map(String::as_str).collect();
         let mut rows = Vec::new();
         for e in filtered.get_untracked() {
-            rows.push(vec![state::fmt_ts(e.ts), e.tool, e.target, e.duration_ms.to_string(), e.result, e.origin, e.summary]);
+            rows.push(vec![state::fmt_ts(e.ts), tool_label(&e.tool), e.target, e.duration_ms.to_string(), e.result, e.origin, e.summary]);
         }
         state::download("ask-journal.csv", "text/csv;charset=utf-8", &model::csv(&header, &rows));
     };
@@ -413,7 +417,7 @@ pub fn journal() -> impl IntoView {
                         </tbody></table></div>
                         <div class="foot"><span class="muted">{move || { let n = filtered.with(|f| f.len()); let p = page.get(); tp("{a}–{b} sur {n}", &[("a", (p * PAGE + 1).to_string()), ("b", ((p + 1) * PAGE).min(n).to_string()), ("n", int(n as i64))]) }}</span><span class="spacer"></span>
                             <button type="button" class="btn btn-ghost btn-sm" disabled=move || page.get() == 0 on:click=move |_| page.update(|p| *p = p.saturating_sub(1))>{t("Précédent")}</button>
-                            <button type="button" class="btn btn-ghost btn-sm" disabled=move || (page.get() + 1) * PAGE >= filtered.with(|f| f.len()) on:click=move |_| page.update(|p| *p += 1)>{t("Suivant")}</button></div>
+                            <button type="button" class="btn btn-ghost btn-sm" disabled=move || { (page.get() + 1) * PAGE >= filtered.with(|f| f.len()) } on:click=move |_| page.update(|p| *p += 1)>{t("Suivant")}</button></div>
                     }.into_any() }}
             </div>
         </div>

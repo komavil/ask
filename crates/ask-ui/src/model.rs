@@ -225,6 +225,9 @@ pub struct FindPort {
 pub struct BadPort {
     pub port: String,
     pub errors: i64,
+    pub half: bool,
+    /// Débit négocié en Mbit/s (0 = inconnu).
+    pub mbps: i64,
     pub detail: String,
 }
 

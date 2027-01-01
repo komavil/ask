@@ -8,6 +8,7 @@
 //! jeton) : sous Unix il est créé en 0600, et chaque écriture est atomique
 //! (fichier temporaire + renommage) et sérialisée par un verrou.
 
+use crate::msg;
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ pub const API_KEYS: &[&str] = &[
     "mail_enabled", "mail_on_problem", "mail_every_hours",
     "s_ping", "s_ping_int", "s_trace", "s_trace_int", "s_port", "s_port_int", "s_port_port",
     "s_adrepl", "s_adrepl_int", "s_diag", "s_diag_int", "s_addiff", "s_addiff_int",
-    "s_loop", "s_loop_int", "port_host", "ping_targets", "geoip_auto", "oui_auto",
+    "s_loop", "s_loop_int", "port_host", "ping_targets", "geoip_auto", "oui_auto", "mail_lang",
 ];
 
 /// Clés jamais renvoyées par l'API.
@@ -95,11 +96,11 @@ pub fn update<F: FnOnce(&mut Config)>(f: F) -> Result<()> {
 fn write(m: &Config) -> Result<()> {
     let p = path();
     if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).map_err(|e| Error::failed(format!("création de {} : {e}", dir.display())))?;
+        std::fs::create_dir_all(dir).map_err(|e| Error::failed(msg!("config.create", p = dir.display(), e = e)))?;
     }
     let tmp = p.with_extension("tmp");
     write_private(&tmp, serialize(m).as_bytes())?;
-    std::fs::rename(&tmp, &p).map_err(|e| Error::failed(format!("écriture de {} : {e}", p.display())))
+    std::fs::rename(&tmp, &p).map_err(|e| Error::failed(msg!("config.write", p = p.display(), e = e)))
 }
 
 #[cfg(unix)]
@@ -141,10 +142,10 @@ pub fn public_view(m: &Config) -> BTreeMap<String, serde_json::Value> {
 pub fn apply_api(m: &mut Config, values: &BTreeMap<String, String>) -> Result<()> {
     for (k, v) in values {
         if !API_KEYS.contains(&k.as_str()) {
-            return Err(Error::invalid(format!("clé de configuration inconnue : {k}")));
+            return Err(Error::invalid(msg!("config.key_unknown", k = k)));
         }
         if v.len() > 4096 || v.chars().any(|c| c.is_control()) {
-            return Err(Error::invalid(format!("valeur invalide pour {k}")));
+            return Err(Error::invalid(msg!("config.value_bad", k = k)));
         }
     }
     for (k, v) in values {

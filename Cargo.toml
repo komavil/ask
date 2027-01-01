@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [workspace]
 resolver = "2"
-members = ["crates/ask-core", "crates/ask-server", "crates/ask-ui"]
+members = ["crates/ask-msg", "crates/ask-core", "crates/ask-server", "crates/ask-ui"]
 
 [workspace.package]
 version = "0.0.1-alpha"

@@ -6,6 +6,7 @@
 //! parviennent par des variables d'environnement (`$env:ASK_…`), jamais par
 //! concaténation dans le texte du script.
 
+use crate::msg;
 use crate::stream::Sink;
 use crate::{Error, Result};
 use std::io::Read;
@@ -57,9 +58,9 @@ fn spawn(cmd: &mut Command) -> Result<Child> {
     hide_window(cmd);
     cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            Error::not_found(format!("{prog} : commande introuvable"))
+            Error::not_found(msg!("proc.not_found", prog = prog))
         } else {
-            Error::failed(format!("{prog} : {e}"))
+            Error::failed(msg!("common.at_error", x = &prog, e = e))
         }
     })
 }
@@ -83,7 +84,7 @@ fn wait_deadline(child: &mut Child, deadline: Instant) -> Result<std::process::E
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::timeout("délai d'exécution dépassé (processus arrêté)"));
+            return Err(Error::timeout(msg!("proc.killed")));
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -120,9 +121,9 @@ pub fn run_ok(prog: &str, args: &[&str], env: &[(&str, &str)], timeout: Duration
         let e = if e.trim().is_empty() { o.stdout_lossy() } else { e };
         let e = e.trim();
         Err(Error::failed(if e.is_empty() {
-            format!("{prog} a échoué (code {})", o.status.unwrap_or(-1))
+            msg!("proc.failed", prog = prog, code = o.status.unwrap_or(-1))
         } else {
-            e.to_string()
+            e.into()
         }))
     }
 }
@@ -193,13 +194,13 @@ pub fn stream(cmd: &mut Command, enc: Encoding, timeout: Duration, sink: &mut dy
         if now >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            sink.line("— délai maximal atteint : processus arrêté —");
-            return Err(Error::timeout("délai d'exécution dépassé"));
+            sink.line(&msg!("proc.max"));
+            return Err(Error::timeout(msg!("proc.timeout")));
         }
         match rx.recv_timeout((deadline - now).min(Duration::from_millis(500))) {
             Ok(line) => {
                 let text = decode(&line, enc);
-                if !sink.line(text.trim_end_matches(['\r', '\n'])) {
+                if !sink.line(&text.trim_end_matches(['\r', '\n']).into()) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Ok(None);
@@ -231,11 +232,11 @@ pub fn powershell(script: &str, env: &[(&str, &str)], timeout: Duration) -> Resu
         crate::net::seed()
     ));
     {
-        let mut f = std::fs::File::create(&path).map_err(|e| Error::failed(format!("fichier temporaire : {e}")))?;
+        let mut f = std::fs::File::create(&path).map_err(|e| Error::failed(msg!("proc.temp", e = e)))?;
         f.write_all(&[0xEF, 0xBB, 0xBF]).ok();
         f.write_all(b"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8\r\n")
             .and_then(|_| f.write_all(script.as_bytes()))
-            .map_err(|e| Error::failed(format!("écriture temporaire : {e}")))?;
+            .map_err(|e| Error::failed(msg!("proc.temp_write", e = e)))?;
     }
     let p = path.to_string_lossy().into_owned();
     let r = run(
@@ -287,7 +288,7 @@ mod tests {
         let mut c = Collect::default();
         let code = stream(Command::new("sh").args(["-c", "echo un; echo deux"]), Encoding::Utf8, Duration::from_secs(5), &mut c).unwrap();
         assert_eq!(code, Some(0));
-        let texts: Vec<String> = c.0.iter().map(|(_, v)| v["text"].as_str().unwrap().to_string()).collect();
+        let texts: Vec<String> = c.0.iter().map(|(_, v)| serde_json::from_value::<crate::Msg>(v["text"].clone()).unwrap().to_string()).collect();
         assert_eq!(texts, vec!["un", "deux"]);
         // Client parti dès la première ligne : le processus est tué rapidement.
         let t = Instant::now();

@@ -73,7 +73,7 @@ pub enum Ctrl {
     /// Fermer l'écoute (le port est libéré pour la nouvelle version), puis accuser réception.
     Pause(std::sync::mpsc::Sender<()>),
     /// Rouvrir l'écoute sur le même port (la nouvelle version n'a pas démarré) ; renvoie le résultat.
-    Resume(std::sync::mpsc::Sender<Result<(), String>>),
+    Resume(std::sync::mpsc::Sender<Result<(), ask_core::Msg>>),
     /// Nouvelle version en service : fin du processus.
     Exit,
 }
@@ -112,7 +112,7 @@ pub(crate) async fn run(listener: TcpListener, st: AppState, ip: Ipv4Addr, port:
                     match rx.recv().await {
                         Some(Ctrl::Resume(ack)) => {
                             let r = tokio::task::block_in_place(|| bind_retry(ip, port)).map_err(|e| format!("{ip}:{port} : {e}"));
-                            let ok = r.as_ref().map(|_| ()).map_err(Clone::clone);
+                            let ok = r.as_ref().map(|_| ()).map_err(|e| e.as_str().into());
                             let _ = ack.send(ok);
                             match r {
                                 Ok(nl) => {

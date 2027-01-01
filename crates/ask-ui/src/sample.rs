@@ -9,7 +9,7 @@ use crate::model::*;
 
 /// Cibles ping d'exemple : (cible, nom, rôle, répond, RTT moyen).
 pub const PING: [(&str, &str, &str, bool, f64); 7] = [
-    ("203.0.113.31", "pc-compta-01.corp.example", "PC", true, 0.8),
+    ("203.0.113.31", "pc-01.corp.example", "PC", true, 0.8),
     ("192.0.2.2", "sw-core-01.corp.example", "Switch", true, 1.2),
     ("192.0.2.1", "gw-01.corp.example", "Routeur", true, 1.4),
     ("203.0.113.1", "vpn-gw.corp.example", "VPN", false, 0.0),
@@ -101,7 +101,7 @@ pub fn snmp_loop() -> SnmpLoop {
                     TopPort { port: "Gi1/0/1".into(), pps: 38.0 },
                 ],
                 flaps: vec![
-                    Flap { mac: "00:1b:21:8a:4c:7e".into(), vendor: "Intel Corporate".into(), ip: "198.51.100.42".into(), host: "pc-compta-03.corp.example".into(), from: "Gi1/0/12".into(), to: "Gi1/0/13".into() },
+                    Flap { mac: "00:1b:21:8a:4c:7e".into(), vendor: "Intel Corporate".into(), ip: "198.51.100.42".into(), host: "pc-03.corp.example".into(), from: "Gi1/0/12".into(), to: "Gi1/0/13".into() },
                     Flap { mac: "a4:bb:6d:22:91:0f".into(), vendor: "Hewlett Packard".into(), ip: "198.51.100.58".into(), host: String::new(), from: "Gi1/0/13".into(), to: "Gi1/0/12".into() },
                 ],
                 verdict: "loop".into(),
@@ -118,7 +118,7 @@ pub fn snmp_loop() -> SnmpLoop {
                 flaps: vec![],
                 verdict: "ok".into(),
             },
-            SwitchLoop { ip: "192.0.2.4".into(), ok: false, error: Some("pas de réponse SNMP (délai dépassé — communauté ou ACL ?)".into()), verdict: "unreach".into(), ..Default::default() },
+            SwitchLoop { ip: "192.0.2.4".into(), ok: false, error: Some(t("pas de réponse SNMP (délai dépassé — communauté ou ACL ?)")), verdict: "unreach".into(), ..Default::default() },
         ],
     }
 }
@@ -129,7 +129,7 @@ pub fn dhcp() -> DhcpScan {
         count: 2,
         servers: vec![
             DhcpServer { server: "192.0.2.1".into(), offered: "192.0.2.137".into(), host: "gw.corp.example".into(), mac: "00:0c:29:3e:11:a0".into(), vendor: "VMware".into(), lease: "8 h".into() },
-            DhcpServer { server: "192.0.2.66".into(), offered: "192.0.2.201".into(), host: String::new(), mac: "e4:8d:8c:04:2b:19".into(), vendor: "Routerboard.com".into(), lease: "1 j".into() },
+            DhcpServer { server: "192.0.2.66".into(), offered: "192.0.2.201".into(), host: String::new(), mac: "e4:8d:8c:04:2b:19".into(), vendor: "Routerboard.com".into(), lease: t("1 j") },
         ],
     }
 }
@@ -157,8 +157,8 @@ pub fn health() -> Vec<SwitchHealth> {
             error: None,
             name: "sw-core-01".into(),
             bad_ports: vec![
-                BadPort { port: "Gi1/0/4".into(), errors: 18_234, detail: "erreurs CRC".into() },
-                BadPort { port: "Gi1/0/9".into(), errors: 0, detail: "half-duplex, 10 Mbit/s".into() },
+                BadPort { port: "Gi1/0/4".into(), errors: 18_234, half: false, mbps: 1000, detail: t("erreurs CRC") },
+                BadPort { port: "Gi1/0/9".into(), errors: 0, half: true, mbps: 10, detail: "half-duplex, 10 Mbit/s".into() },
             ],
             active: Some(37),
         },
@@ -192,8 +192,12 @@ pub fn share_adapters() -> Vec<ShareAdapter> {
     ]
 }
 
-/// Sortie Ansible d'exemple (simulation).
-pub const DEPLOY_LOG: [&str; 17] = [
+/// Sortie Ansible d'exemple (simulation), dans la langue de l'interface.
+pub fn deploy_log() -> Vec<String> {
+    DEPLOY_LOG.iter().map(|l| t(l)).collect()
+}
+
+const DEPLOY_LOG: [&str; 16] = [
     "PLAY [Déployer une VM] *********************************************************",
     " ",
     "TASK [Gathering Facts] *********************************************************",
@@ -210,7 +214,6 @@ pub const DEPLOY_LOG: [&str; 17] = [
     " ",
     "PLAY RECAP *********************************************************************",
     "pve-01 : ok=4  changed=3  unreachable=0  failed=0  skipped=1",
-    "✓ terminé (simulation : rien n'a été modifié)",
 ];
 
 #[cfg(test)]

@@ -7,6 +7,7 @@
 //! séparés, mot de passe jamais en ligne de commande, clé d'hôte mémorisée au
 //! premier contact puis exigée (`StrictHostKeyChecking=accept-new`).
 
+use crate::{msg, Msg};
 use crate::snmp::{self, Val};
 use crate::{proc, validate, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -66,7 +67,7 @@ pub struct Link {
 pub struct Map {
     pub nodes: Vec<NodeOut>,
     pub links: Vec<Link>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Msg>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,11 +92,11 @@ fn check(d: &Device) -> Result<Target> {
     let ssh = match d.method.as_str() {
         "ssh" | "" => true,
         "snmp" => false,
-        _ => return Err(Error::invalid("méthode inconnue (ssh ou snmp)")),
+        _ => return Err(Error::invalid(msg!("map.method"))),
     };
     let user = d.user.trim().to_string();
     if ssh && (user.is_empty() || user.len() > 64 || user.starts_with('-') || !user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))) {
-        return Err(Error::invalid("utilisateur SSH invalide"));
+        return Err(Error::invalid(msg!("map.user")));
     }
     let pass = if ssh { validate::secret(&d.pass)? } else { validate::community(&d.pass)? };
     Ok(Target { ssh, ip, user, pass })
@@ -103,21 +104,21 @@ fn check(d: &Device) -> Result<Target> {
 
 pub fn discover(devices: &[Device]) -> Result<Map> {
     if devices.is_empty() {
-        return Err(Error::invalid("aucun équipement fourni"));
+        return Err(Error::invalid(msg!("map.no_device")));
     }
     if devices.len() > validate::MAX_DEVICES {
-        return Err(Error::invalid(format!("trop d'équipements (max {})", validate::MAX_DEVICES)));
+        return Err(Error::invalid(msg!("common.too_many", max = validate::MAX_DEVICES)));
     }
     // Toute entrée invalide refuse la requête entière (400), avant tout réseau.
     let targets: Vec<Target> = devices
         .iter()
-        .map(|d| check(d).map_err(|e| Error::invalid(format!("{} : {}", d.ip.trim(), e.message))))
+        .map(|d| check(d).map_err(|e| Error::invalid(msg!("common.at_error", x = d.ip.trim(), e = e.message))))
         .collect::<Result<_>>()?;
     let mut errors = Vec::new();
     // Interrogation parallèle (un thread par équipement, liste bornée).
     let results = std::thread::scope(|s| {
         let hs: Vec<_> = targets.iter().map(|t| s.spawn(move || query(t))).collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| (Vec::new(), Vec::new(), String::new(), vec!["erreur interne".into()]))).collect::<Vec<_>>()
+        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| (Vec::new(), Vec::new(), String::new(), vec![msg!("common.internal")]))).collect::<Vec<_>>()
     });
     let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
     let mut links = Vec::new();
@@ -155,7 +156,7 @@ pub fn discover(devices: &[Device]) -> Result<Map> {
     }
     let (nodes, links) = merge_same_device(nodes, links);
     if links.is_empty() && nodes.values().all(|n| n.queried) && nodes.values().all(|n| n.ports.is_empty()) {
-        return Err(Error::failed(if errors.is_empty() { "aucun voisin LLDP/CDP trouvé".to_string() } else { errors.join(" ; ") }));
+        return Err(Error::failed(if errors.is_empty() { msg!("map.no_neighbor") } else { Msg::join(" ; ", errors) }));
     }
     Ok(Map {
         nodes: nodes.into_iter().map(|(id, n)| NodeOut { id, hostname: n.hostname, ip: n.ip, queried: n.queried, ports: n.ports }).collect(),
@@ -164,22 +165,22 @@ pub fn discover(devices: &[Device]) -> Result<Map> {
     })
 }
 
-fn query(t: &Target) -> (Vec<Neighbor>, Vec<Port>, String, Vec<String>) {
+fn query(t: &Target) -> (Vec<Neighbor>, Vec<Port>, String, Vec<Msg>) {
     let mut errs = Vec::new();
     if !t.ssh {
         return match snmp_neighbors(t.ip, &t.pass) {
             Ok((n, p, s)) => (n, p, s, errs),
-            Err(e) => (Vec::new(), Vec::new(), String::new(), vec![format!("{} (SNMP) : {e}", t.ip)]),
+            Err(e) => (Vec::new(), Vec::new(), String::new(), vec![msg!("common.at_error", x = format!("{} (SNMP)", t.ip), e = e)]),
         };
     }
     let mut neigh = Vec::new();
     match ssh_run(t, "show lldp neighbors detail") {
         Ok(o) => neigh.extend(parse_lldp(&o)),
-        Err(e) => errs.push(format!("{} (LLDP) : {e}", t.ip)),
+        Err(e) => errs.push(msg!("common.at_error", x = format!("{} (LLDP)", t.ip), e = e)),
     }
     match ssh_run(t, "show cdp neighbors detail") {
         Ok(o) => neigh.extend(parse_cdp(&o)),
-        Err(e) => errs.push(format!("{} (CDP) : {e}", t.ip)),
+        Err(e) => errs.push(msg!("common.at_error", x = format!("{} (CDP)", t.ip), e = e)),
     }
     let ports = ssh_run(t, "show interfaces status").map(|o| parse_if_status(&o)).unwrap_or_default();
     (neigh, ports, String::new(), errs)
@@ -546,7 +547,7 @@ fn snmp_neighbors(ip: Ipv4Addr, c: &str) -> Result<(Vec<Neighbor>, Vec<Port>, St
         out.push(Neighbor { local_port: local, remote_name: name, remote_port: port, remote_ip: String::new(), proto: "LLDP" });
     }
     if out.is_empty() && ports.is_empty() {
-        return Err(Error::failed("aucun voisin LLDP/CDP via SNMP (communauté, ACL ou MIB absente ?)"));
+        return Err(Error::failed(msg!("map.no_neighbor_snmp")));
     }
     Ok((out, ports, sysname))
 }
@@ -565,7 +566,7 @@ fn known_hosts() -> String {
 }
 
 fn first_ok(attempts: Vec<Result<proc::Output>>) -> Result<String> {
-    let mut last = Error::not_found("aucun client SSH disponible (installer openssh-client et sshpass, ou plink)");
+    let mut last = Error::not_found(msg!("map.no_ssh"));
     for a in attempts {
         match a {
             Ok(o) => {
@@ -667,7 +668,7 @@ pub fn demo() -> Map {
             l("192.0.2.2", "Gi1/0/23", "192.0.2.4", "1", "LLDP"),
             l("192.0.2.3", "Gi0/2", "192.0.2.4", "2", "LLDP"),
         ],
-        warnings: vec!["192.0.2.4 : CDP non disponible (switch HPE) — carte construite avec LLDP seul.".into()],
+        warnings: vec![msg!("map.demo_warn", ip = "192.0.2.4")],
     }
 }
 

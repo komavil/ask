@@ -7,6 +7,7 @@
 //! Windows : PowerShell/netsh pour la configuration ; l'écoute LLDP/CDP brute
 //! demanderait un pilote de capture (Npcap) et n'y est pas disponible.
 
+use crate::{msg, Msg};
 use crate::lldp::{CdpInfo, LldpInfo};
 use crate::{config, validate, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -45,7 +46,7 @@ pub struct ScanResult {
     pub listened: u64,
     pub lldp: Option<LldpInfo>,
     pub cdp: Option<CdpInfo>,
-    pub note: String,
+    pub note: Msg,
     pub gateway: Option<Gateway>,
     pub neighbors: Vec<Neighbor>,
 }
@@ -82,13 +83,13 @@ impl NetParams {
         let dhcp = match self.mode.as_str() {
             "dhcp" => true,
             "static" => false,
-            _ => return Err(Error::invalid("mode invalide (attendu : dhcp ou static)")),
+            _ => return Err(Error::invalid(msg!("net.mode_bad"))),
         };
-        let ip = validate::opt_ipv4("adresse IP", &self.ip)?;
-        let gw = validate::opt_ipv4("passerelle", &self.gw)?;
+        let ip = validate::opt_ipv4(msg!("field.ip"), &self.ip)?;
+        let gw = validate::opt_ipv4(msg!("field.gateway"), &self.gw)?;
         let prefix = if self.mask.trim().is_empty() { 24 } else { validate::mask_to_prefix(&self.mask)? };
         if !dhcp && ip.is_none() {
-            return Err(Error::invalid("mode static : adresse IP requise"));
+            return Err(Error::invalid(msg!("net.ip_required")));
         }
         Ok(Valid { iface, dhcp, ip, prefix, gw, mtu: validate::opt_mtu(&self.mtu)?, vlan: validate::opt_vlan(&self.vlan)? })
     }
@@ -98,7 +99,7 @@ impl NetParams {
 pub struct ApplyResult {
     pub ok: bool,
     pub target: String,
-    pub log: Vec<String>,
+    pub log: Vec<Msg>,
 }
 
 // ───────────────────────────── Profils ─────────────────────────────
@@ -149,7 +150,7 @@ pub fn profiles() -> Vec<Profile> {
 
 /// Enregistre un profil : nom ET paramètres validés (un profil ne peut pas
 /// contenir une valeur que `apply` refuserait).
-pub fn profile_save(p: &Profile) -> Result<String> {
+pub fn profile_save(p: &Profile) -> Result<Msg> {
     let name = validate::profile_name(&p.name)?;
     NetParams { iface: p.ifname.clone(), mode: p.mode.clone(), ip: p.ip.clone(), mask: p.mask.clone(), gw: p.gw.clone(), mtu: p.mtu.clone(), vlan: p.vlan.clone() }
         .check()?;
@@ -159,14 +160,14 @@ pub fn profile_save(p: &Profile) -> Result<String> {
             m.insert(format!("np.{name}.{f}"), v.trim().to_string());
         }
     })?;
-    Ok(format!("profil « {name} » enregistré"))
+    Ok(msg!("profile.saved", name = name))
 }
 
-pub fn profile_delete(name: &str) -> Result<String> {
+pub fn profile_delete(name: &str) -> Result<Msg> {
     let name = validate::profile_name(name)?;
     let pref = format!("np.{name}.");
     config::update(|m| m.retain(|k, _| !k.starts_with(&pref)))?;
-    Ok("profil supprimé".into())
+    Ok(msg!("profile.deleted"))
 }
 
 // ───────────────────────────── Démo ─────────────────────────────
@@ -182,12 +183,12 @@ pub fn demo() -> ScanResult {
             switch: "sw-acc-02".into(),
             chassis: "00:00:5e:00:53:02".into(),
             port: "Gi0/7".into(),
-            port_desc: "Bureau 2.14 prise B".into(),
+            port_desc: "2.14-B".into(),
             sys_desc: "Cisco IOS Software, C2960X Software, Version 15.2(7)E8".into(),
             mgmt: "192.0.2.3".into(),
             pvid: Some(20),
             mtu: Some(1500),
-            vlans: vec![v(20, "bureaux"), v(10, "serveurs"), v(30, "voip"), v(40, "imprimantes"), v(99, "management")],
+            vlans: vec![v(20, "users"), v(10, "servers"), v(30, "voip"), v(40, "printers"), v(99, "management")],
         }),
         cdp: Some(CdpInfo {
             switch: "sw-acc-02".into(),
@@ -197,7 +198,7 @@ pub fn demo() -> ScanResult {
             native_vlan: Some(20),
             mgmt: "192.0.2.3".into(),
         }),
-        note: String::new(),
+        note: Msg::default(),
         gateway: Some(Gateway { dev: "eth0".into(), ip: "203.0.113.254".into() }),
         neighbors: vec![
             nb("203.0.113.254", "00:0c:29:3e:11:a0", "VMware"),
@@ -341,7 +342,7 @@ mod imp_linux {
     pub fn scan(iface: &str, secs: u64) -> Result<ScanResult> {
         let iface = validate::linux_iface(iface)?;
         if !exists(&iface) {
-            return Err(Error::not_found("interface introuvable"));
+            return Err(Error::not_found(msg!("net.iface_missing")));
         }
         let secs = secs.clamp(2, 70);
         let (lldp, cdp, note) = capture(&iface, secs);
@@ -361,20 +362,20 @@ mod imp_linux {
         }
     }
 
-    fn capture(iface: &str, secs: u64) -> (Option<LldpInfo>, Option<CdpInfo>, String) {
+    fn capture(iface: &str, secs: u64) -> (Option<LldpInfo>, Option<CdpInfo>, Msg) {
         const ETH_P_ALL: u16 = 0x0003;
         let Ok(c) = std::ffi::CString::new(iface) else {
-            return (None, None, "interface invalide".into());
+            return (None, None, msg!("net.iface_bad"));
         };
         // SAFETY: chaîne C valide terminée par NUL.
         let ifindex = unsafe { if_nametoindex(c.as_ptr()) };
         if ifindex == 0 {
-            return (None, None, "interface introuvable".into());
+            return (None, None, msg!("net.iface_missing"));
         }
         // SAFETY: appel système, retour vérifié.
         let fd = unsafe { socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, c_int::from(ETH_P_ALL.to_be())) };
         if fd < 0 {
-            return (None, None, "capture L2 impossible (capacité NET_RAW requise : lancer en root ou setcap cap_net_raw+ep)".into());
+            return (None, None, msg!("net.l2_denied"));
         }
         let fd = Fd(fd);
         // SAFETY: structures POD initialisées, tailles exactes.
@@ -403,18 +404,19 @@ mod imp_linux {
             }
         }
         let note = if lldp.is_none() && cdp.is_none() {
-            "aucune trame LLDP/CDP reçue (le switch n'en émet peut-être pas ; émission ~30 s → relancer avec une durée plus longue)".into()
+            msg!("net.no_lldp")
         } else {
-            String::new()
+            Msg::default()
         };
         (lldp, cdp, note)
     }
 
-    fn step(r: Result<String>, label: &str, log: &mut Vec<String>) {
-        match r {
-            Ok(_) => log.push(format!("✓ {label}")),
-            Err(e) => log.push(format!("✗ {label} : {e}")),
-        }
+    fn step(r: Result<String>, label: impl Into<Msg>, log: &mut Vec<Msg>) {
+        let what = label.into();
+        log.push(match r {
+            Ok(_) => msg!("net.s_ok", what = what),
+            Err(e) => msg!("net.s_ko", what = what, e = e),
+        });
     }
 
     fn ip(args: &[&str]) -> Result<String> {
@@ -425,7 +427,7 @@ mod imp_linux {
     pub fn apply(p: &NetParams) -> Result<ApplyResult> {
         let v = p.check()?;
         if !exists(&v.iface) {
-            return Err(Error::not_found("interface inexistante"));
+            return Err(Error::not_found(msg!("net.iface_none")));
         }
         let mut log = Vec::new();
         let target = match v.vlan {
@@ -433,33 +435,33 @@ mod imp_linux {
             Some(id) => {
                 let vif = format!("{}.{id}", v.iface);
                 if vif.len() > 15 {
-                    return Err(Error::invalid("nom d'interface VLAN trop long (15 car. max)"));
+                    return Err(Error::invalid(msg!("net.vlan_name_long")));
                 }
                 if !exists(&vif) {
-                    step(ip(&["link", "add", "link", &v.iface, "name", &vif, "type", "vlan", "id", &id.to_string()]), &format!("création VLAN {vif}"), &mut log);
+                    step(ip(&["link", "add", "link", &v.iface, "name", &vif, "type", "vlan", "id", &id.to_string()]), msg!("net.s_vlan_create", vif = &vif), &mut log);
                 }
                 let _ = ip(&["link", "set", "dev", &vif, "up"]);
                 vif
             }
         };
         if let Some(m) = v.mtu {
-            step(ip(&["link", "set", "dev", &target, "mtu", &m.to_string()]), &format!("MTU {m}"), &mut log);
+            step(ip(&["link", "set", "dev", &target, "mtu", &m.to_string()]), format!("MTU {m}"), &mut log);
         }
         if v.dhcp {
             let _ = ip(&["addr", "flush", "dev", &target]);
             let r = proc::run_ok("udhcpc", &["-i", &target, "-q", "-n"], &[], CMD_TIMEOUT)
                 .or_else(|_| proc::run_ok("dhclient", &["-1", &target], &[], CMD_TIMEOUT));
-            step(r, "bail DHCP", &mut log);
+            step(r, msg!("net.s_dhcp"), &mut log);
         } else if let Some(addr) = v.ip {
             let _ = ip(&["addr", "flush", "dev", &target]);
-            step(ip(&["addr", "add", &format!("{addr}/{}", v.prefix), "dev", &target]), &format!("IP {addr}/{}", v.prefix), &mut log);
+            step(ip(&["addr", "add", &format!("{addr}/{}", v.prefix), "dev", &target]), format!("IP {addr}/{}", v.prefix), &mut log);
             let _ = ip(&["link", "set", "dev", &target, "up"]);
             if let Some(g) = v.gw {
                 // `replace` : jamais de fenêtre sans route par défaut.
-                step(ip(&["route", "replace", "default", "via", &g.to_string(), "dev", &target]), &format!("passerelle {g}"), &mut log);
+                step(ip(&["route", "replace", "default", "via", &g.to_string(), "dev", &target]), msg!("net.s_gateway", g = g), &mut log);
             }
         }
-        Ok(ApplyResult { ok: !log.iter().any(|l| l.starts_with('✗')), target, log })
+        Ok(ApplyResult { ok: !log.iter().any(|l| l.to_string().starts_with('✗')), target, log })
     }
 }
 
@@ -521,7 +523,7 @@ mod imp_windows {
             listened: 0,
             lldp: None,
             cdp: None,
-            note: "écoute LLDP/CDP indisponible sous Windows sans pilote de capture (Npcap). Passerelle et voisinage affichés nativement ; la configuration réseau fonctionne normalement.".into(),
+            note: msg!("net.npcap"),
             gateway: (!gw.is_empty()).then(|| Gateway { dev: iface.clone(), ip: gw }),
             neighbors: neighbors_with_vendor(list),
             iface,
@@ -537,20 +539,20 @@ mod imp_windows {
         if let Some(id) = v.vlan {
             let id = id.to_string();
             match proc::powershell_ok(PS_VLAN, &[("ASK_IFACE", &v.iface), ("ASK_VLAN", &id)], T) {
-                Ok(_) => log.push(format!("✓ VLAN {id}")),
-                Err(e) => log.push(format!("✗ VLAN (le pilote ne l'expose peut-être pas) : {e}")),
+                Ok(_) => log.push(format!("✓ VLAN {id}").into()),
+                Err(e) => log.push(msg!("net.s_vlan_driver", e = e)),
             }
         }
         if let Some(m) = v.mtu {
             match proc::run_ok("netsh", &["interface", "ipv4", "set", "subinterface", &v.iface, &format!("mtu={m}"), "store=persistent"], &[], T) {
-                Ok(_) => log.push(format!("✓ MTU {m}")),
-                Err(e) => log.push(format!("✗ MTU : {e}")),
+                Ok(_) => log.push(format!("✓ MTU {m}").into()),
+                Err(e) => log.push(msg!("net.s_mtu_ko", e = e)),
             }
         }
         if v.dhcp {
             match proc::run_ok("netsh", &["interface", "ip", "set", "address", &name, "source=dhcp"], &[], T) {
-                Ok(_) => log.push("✓ DHCP activé".into()),
-                Err(e) => log.push(format!("✗ DHCP : {e}")),
+                Ok(_) => log.push(msg!("net.s_dhcp_on")),
+                Err(e) => log.push(msg!("net.s_dhcp_ko", e = e)),
             }
             let _ = proc::run_ok("netsh", &["interface", "ip", "set", "dnsservers", &name, "source=dhcp"], &[], T);
         } else if let Some(ip) = v.ip {
@@ -563,11 +565,11 @@ mod imp_windows {
                 args.push("1");
             }
             match proc::run_ok("netsh", &args, &[], T) {
-                Ok(_) => log.push(format!("✓ IP {ip}/{}{}", v.prefix, if gw_s.is_empty() { String::new() } else { format!(" gw {gw_s}") })),
-                Err(e) => log.push(format!("✗ IP : {e}")),
+                Ok(_) => log.push(format!("✓ IP {ip}/{}{}", v.prefix, if gw_s.is_empty() { String::new() } else { format!(" gw {gw_s}") }).into()),
+                Err(e) => log.push(msg!("net.s_ip_ko", e = e)),
             }
         }
-        Ok(ApplyResult { ok: !log.iter().any(|l| l.starts_with('✗')), target: v.iface, log })
+        Ok(ApplyResult { ok: !log.iter().any(|l| l.to_string().starts_with('✗')), target: v.iface, log })
     }
 }
 

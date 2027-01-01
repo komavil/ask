@@ -5,6 +5,7 @@
 
 use crate::config::{self, Config};
 use crate::stream::Collect;
+use crate::{msg, Lang, Msg};
 use std::time::Duration;
 
 const GREEN: &str = "#1a7f37";
@@ -28,29 +29,47 @@ pub fn section_label(key: &str) -> &'static str {
     }
 }
 
-/// Texte brut d'un fragment HTML de rapport (journal des exécutions).
-pub fn html_to_text(html: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    let mut tag = String::new();
-    for c in html.chars() {
-        match c {
-            '<' => {
-                in_tag = true;
-                tag.clear();
-            }
-            '>' if in_tag => {
-                in_tag = false;
-                let t = tag.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                if matches!(t.as_str(), "div" | "p" | "h3" | "li" | "br" | "ul") && !out.ends_with('\n') && !out.is_empty() {
-                    out.push('\n');
-                }
-            }
-            _ if in_tag => tag.push(c),
-            _ => out.push(c),
-        }
+/// Langue des emails : clé `mail_lang` (`fr` | `en`), écrite par l'interface avec les réglages de la synthèse.
+pub fn lang(cfg: &Config) -> Lang {
+    Lang::from_code(&config::get(cfg, "mail_lang", "fr"))
+}
+
+/// Résultat d'une section : des messages, mis en forme au moment de l'envoi ou de l'affichage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub title: Msg,
+    pub lines: Vec<Line>,
+    pub problems: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    color: &'static str,
+    /// Cible testée, en gras devant le texte.
+    target: String,
+    text: Msg,
+}
+
+impl Section {
+    fn one(title: Msg, color: &'static str, text: Msg, problems: usize) -> Section {
+        Section { title, lines: vec![Line { color, target: String::new(), text }], problems }
     }
-    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&").trim().to_string()
+
+    pub fn html(&self, l: Lang) -> String {
+        let mut h = format!("<h3>{}</h3>", esc(&self.title.text(l)));
+        for x in &self.lines {
+            let t = if x.target.is_empty() { String::new() } else { format!("<b>{}</b> — ", esc(&x.target)) };
+            h.push_str(&format!("<div style='color:{}'>{t}{}</div>", x.color, esc(&x.text.text(l))));
+        }
+        h
+    }
+
+    /// Texte du journal des exécutions.
+    pub fn text(&self) -> Msg {
+        let mut v = vec![self.title.clone()];
+        v.extend(self.lines.iter().map(|x| if x.target.is_empty() { x.text.clone() } else { msg!("rep.item", t = &x.target, d = &x.text) }));
+        Msg::join("\n", v)
+    }
 }
 
 /// Ports de la section « port » : liste `53, 88, 8000-8010` (64 au plus).
@@ -78,131 +97,130 @@ pub fn targets(cfg: &Config) -> Vec<String> {
     config::get(cfg, "ping_targets", "").split([',', ';', ' ', '\n']).map(str::trim).filter(|s| !s.is_empty()).take(64).map(String::from).collect()
 }
 
-/// Exécute UNE section : `(html, nombre de problèmes)`.
-pub fn run_one(cfg: &Config, key: &str) -> (String, usize) {
+/// Exécute UNE section.
+pub fn run_one(cfg: &Config, key: &str) -> Section {
     let t = targets(cfg);
     match key {
-        "ping" => section_net(&t, "Ping", ping_one),
-        "trace" => section_net(&t, "Traceroute", trace_one),
+        "ping" => section_net(&t, msg!("rep.ping"), ping_one),
+        "trace" => section_net(&t, msg!("rep.trace"), trace_one),
         "port" => {
             let ports = port_list(cfg);
             let host = config::get(cfg, "port_host", "");
             let host = host.trim();
             let hosts = if host.is_empty() { t.clone() } else { vec![host.to_string()] };
             let list = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
-            section_net(&hosts, &format!("Test de port {list}"), move |h| ports_one(h, &ports))
+            section_net(&hosts, msg!("rep.port", list = list), move |h| ports_one(h, &ports))
         }
         "loop" => section_loop(),
         "adrepl" => section_adrepl(),
-        "diag" => section_diag(),
+        "diag" => match crate::ad::diag::run() {
+            Ok(r) => diag_section(&r),
+            Err(e) => failed(msg!("rep.diag"), e),
+        },
         "addiff" => section_addiff(),
-        _ => (String::new(), 0),
+        _ => Section { title: Msg::default(), lines: vec![], problems: 0 },
     }
 }
 
-pub fn page(host: &str, intro: &str, body: &str) -> String {
+pub fn page(host: &str, intro: &Msg, body: &str, l: Lang) -> String {
     format!(
         "<html><head><meta charset='utf-8'></head><body style='font-family:system-ui,Segoe UI,sans-serif;color:#1a1a1a'>\
          <h2 style='margin:0'>ASK — {}</h2><p style='color:#666;margin:.2rem 0 1rem'>{}</p>{body}</body></html>",
         esc(host),
-        esc(intro)
+        esc(&intro.text(l))
     )
 }
 
-/// `(sujet, corps HTML)` de la synthèse complète.
+/// `(sujet, corps HTML)` de la synthèse complète, dans la langue des emails.
 pub fn build(cfg: &Config, sections: &[&str]) -> (String, String) {
-    let host = crate::net::hostname();
-    let mut body = String::new();
-    let mut problems = 0;
-    for key in sections {
-        let (h, p) = run_one(cfg, key);
-        problems += p;
-        body.push_str(&h);
-    }
-    if sections.is_empty() {
-        body.push_str("<p>Aucune section sélectionnée.</p>");
-    }
-    let status = if problems > 0 { format!("{problems} problème(s) détecté(s)") } else { "tout est OK".into() };
-    (subject_line(cfg, &host, &status), page(&host, "Synthèse périodique.", &body))
+    compose(cfg, &crate::net::hostname(), &sections.iter().map(|k| run_one(cfg, k)).collect::<Vec<_>>())
+}
+
+pub fn compose(cfg: &Config, host: &str, sections: &[Section]) -> (String, String) {
+    let l = lang(cfg);
+    let problems: usize = sections.iter().map(|s| s.problems).sum();
+    let body = if sections.is_empty() { format!("<p>{}</p>", esc(&msg!("rep.no_section").text(l))) } else { sections.iter().map(|s| s.html(l)).collect() };
+    let status = if problems > 0 { msg!("rep.detected", n = problems) } else { msg!("rep.all_ok") };
+    (subject_line(cfg, host, status).text(l), page(host, &msg!("rep.intro"), &body, l))
 }
 
 /// « <objet configuré> — <statut> », sinon « [ASK] <hôte> — <statut> ».
-pub fn subject_line(cfg: &Config, host: &str, status: &str) -> String {
+pub fn subject_line(cfg: &Config, host: &str, status: Msg) -> Msg {
     let base = config::get(cfg, "mail_subject", "");
     let base = base.trim();
-    if base.is_empty() {
-        format!("[ASK] {host} — {status}")
-    } else {
-        format!("{base} — {status}")
-    }
+    msg!("rep.subject", base = if base.is_empty() { format!("[ASK] {host}") } else { base.to_string() }, status = status)
 }
 
-fn section_net(targets: &[String], title: &str, probe: impl Fn(&str) -> (bool, String)) -> (String, usize) {
+fn section_net(targets: &[String], title: Msg, probe: impl Fn(&str) -> (bool, Msg)) -> Section {
     if targets.is_empty() {
-        return (format!("<h3>{}</h3><p style='color:{RED}'>Aucune cible (définir des cibles dans l'onglet Ping).</p>", esc(title)), 0);
+        return Section::one(title, RED, msg!("rep.no_target"), 0);
     }
-    let mut html = format!("<h3>{}</h3>", esc(title));
-    let mut prob = 0;
+    let mut s = Section { title, lines: vec![], problems: 0 };
     for t in targets {
-        let (ok, detail) = probe(t);
-        prob += usize::from(!ok);
-        html.push_str(&format!("<div style='color:{}'><b>{}</b> — {}</div>", if ok { GREEN } else { RED }, esc(t), esc(&detail)));
+        let (ok, text) = probe(t);
+        s.problems += usize::from(!ok);
+        s.lines.push(Line { color: if ok { GREEN } else { RED }, target: t.clone(), text });
     }
-    (html, prob)
+    s
 }
 
-fn ping_one(host: &str) -> (bool, String) {
+fn failed(title: Msg, e: crate::Error) -> Section {
+    Section::one(title, RED, msg!("rep.error", e = e), 1)
+}
+
+fn ping_one(host: &str) -> (bool, Msg) {
     let ip = match crate::net::resolve_target(host) {
         Ok(ip) => ip,
         Err(e) => return (false, e.message),
     };
     let opts = crate::ping::Options { count: Some(3), timeout: Duration::from_secs(2), interval: Duration::from_millis(200), max_duration: Duration::from_secs(15) };
     match crate::ping::run(ip, &opts, &mut Collect::default()) {
-        Ok(s) if s.received > 0 => (true, format!("{}/{} reçu(s), RTT moyen {:.0} ms", s.received, s.sent, s.avg_ms.unwrap_or(0.0))),
-        Ok(_) => (false, "aucune réponse".into()),
+        Ok(s) if s.received > 0 => (true, msg!("rep.ping_ok", r = s.received, s = s.sent, ms = format!("{:.0}", s.avg_ms.unwrap_or(0.0)))),
+        Ok(_) => (false, msg!("rep.no_answer")),
         Err(e) => (false, e.message),
     }
 }
 
-fn ports_one(host: &str, ports: &[u16]) -> (bool, String) {
+fn ports_one(host: &str, ports: &[u16]) -> (bool, Msg) {
     if ports.is_empty() {
-        return (false, "port non défini".into());
+        return (false, msg!("rep.no_port"));
     }
     match crate::net::resolve_target(host) {
         Ok(ip) => {
-            let mut closed = Vec::new();
-            for &port in ports {
-                let r = crate::portcheck::check(ip, port, Duration::from_secs(3));
-                if !r.open {
-                    closed.push(format!("{port} {}", r.state));
+            let mut bad = Vec::new();
+            for &p in ports {
+                match crate::portcheck::check(ip, p, Duration::from_secs(3)).state {
+                    "open" => {}
+                    "closed" => bad.push(msg!("rep.p_closed", p = p)),
+                    "filtered" => bad.push(msg!("rep.p_filtered", p = p)),
+                    _ => bad.push(msg!("rep.p_error", p = p)),
                 }
             }
-            if closed.is_empty() {
-                (true, format!("{} port(s) ouvert(s)", ports.len()))
+            if bad.is_empty() {
+                (true, msg!("rep.ports_open", n = ports.len()))
             } else {
-                (false, format!("fermé(s) : {}", closed.join(", ")))
+                (false, msg!("rep.ports_ko", list = Msg::join(", ", bad)))
             }
         }
         Err(e) => (false, e.message),
     }
 }
 
-fn section_loop() -> (String, usize) {
+fn section_loop() -> Section {
     match crate::loopcheck::run(crate::loopcheck::DEFAULT_PORT, 5) {
         Ok(r) => {
-            let (color, txt) = match r.verdict {
-                "loop" => (RED, "boucle réseau détectée"),
-                "warn" => (AMBER, "doublons suspects"),
-                _ => (GREEN, "pas de boucle"),
+            let (color, v) = match r.verdict {
+                "loop" => (RED, msg!("rep.loop_found")),
+                "warn" => (AMBER, msg!("rep.loop_warn")),
+                _ => (GREEN, msg!("rep.loop_none")),
             };
-            let prob = usize::from(r.verdict == "loop");
-            (format!("<h3>Sonde de boucle</h3><p style='color:{color}'><b>{txt}</b> — {} jeton(s) émis, {} copie(s) reçue(s).</p>", r.sent, r.received), prob)
+            Section::one(msg!("rep.loop"), color, msg!("rep.loop_line", v = v, s = r.sent, r = r.received), usize::from(r.verdict == "loop"))
         }
-        Err(e) => (err_block("Sonde de boucle", &e.message), 1),
+        Err(e) => failed(msg!("rep.loop"), e),
     }
 }
 
-fn trace_one(host: &str) -> (bool, String) {
+fn trace_one(host: &str) -> (bool, Msg) {
     let ip = match crate::net::resolve_target(host) {
         Ok(ip) => ip,
         Err(e) => return (false, e.message),
@@ -210,75 +228,49 @@ fn trace_one(host: &str) -> (bool, String) {
     let opts = crate::trace::Options { max_hops: 20, queries: 1, timeout: Duration::from_secs(2), rdns: false };
     let mut c = Collect::default();
     match crate::trace::run(ip, &opts, &mut c) {
-        Ok(true) => {
-            let hops = c.0.iter().filter(|(e, _)| e == "hop").count();
-            (true, format!("atteint en {hops} saut(s)"))
-        }
-        Ok(false) => (false, "non atteint (> 20 sauts)".into()),
+        Ok(true) => (true, msg!("rep.trace_ok", n = c.0.iter().filter(|(e, _)| e == "hop").count())),
+        Ok(false) => (false, msg!("rep.trace_ko")),
         Err(e) => (false, e.message),
     }
 }
 
-fn err_block(title: &str, e: &str) -> String {
-    format!("<h3>{}</h3><p style='color:{RED}'>Erreur : {}</p>", esc(title), esc(e))
-}
-
-fn section_adrepl() -> (String, usize) {
+fn section_adrepl() -> Section {
     match crate::ad::adrepl::collect() {
         Ok(t) => {
             let fails = t.links.iter().filter(|l| l.failures > 0).count();
-            let color = if fails == 0 { GREEN } else { RED };
-            (
-                format!("<h3>Réplication AD</h3><p style='color:{color}'><b>{}</b> lien(s) de réplication, <b>{fails}</b> en échec.</p>", t.links.len()),
-                usize::from(fails > 0),
-            )
+            Section::one(msg!("rep.adrepl"), if fails == 0 { GREEN } else { RED }, msg!("rep.adrepl_line", n = t.links.len(), f = fails), usize::from(fails > 0))
         }
-        Err(e) => (err_block("Réplication AD", &e.message), 1),
+        Err(e) => failed(msg!("rep.adrepl"), e),
     }
 }
 
-fn section_diag() -> (String, usize) {
-    match crate::ad::diag::run() {
-        Ok(r) => diag_html(&r),
-        Err(e) => (err_block("Diagnostic de réplication", &e.message), 1),
-    }
-}
-
-pub fn diag_html(r: &crate::ad::diag::Report) -> (String, usize) {
-    let (mut err, mut warn, mut rows) = (0, 0, String::new());
+pub fn diag_section(r: &crate::ad::diag::Report) -> Section {
+    let mut lines = Vec::new();
     for c in &r.checks {
+        let line = |color, text| Line { color, target: String::new(), text };
         match c.severity {
-            "error" => {
-                err += 1;
-                rows.push_str(&format!("<li style='color:{RED}'>{} — problème</li>", esc(c.label)));
-            }
-            "warn" => {
-                warn += 1;
-                rows.push_str(&format!("<li style='color:{AMBER}'>{} — à surveiller</li>", esc(c.label)));
-            }
+            "error" => lines.push(line(RED, msg!("rep.diag_ko", c = crate::ad::diag::title(c.id)))),
+            "warn" => lines.push(line(AMBER, msg!("rep.diag_warn", c = crate::ad::diag::title(c.id)))),
             _ => {}
         }
     }
-    let summary = if err == 0 && warn == 0 {
-        format!("<p style='color:{GREEN}'>Tous les contrôles sont au vert.</p>")
-    } else {
-        format!("<p><b>{err}</b> problème(s), <b>{warn}</b> à surveiller :</p><ul>{rows}</ul>")
-    };
-    (format!("<h3>Diagnostic de réplication</h3>{summary}"), err)
+    let count = |s: &str| r.checks.iter().filter(|c| c.severity == s).count();
+    let (err, warn) = (count("error"), count("warn"));
+    if lines.is_empty() {
+        return Section::one(msg!("rep.diag"), GREEN, msg!("rep.diag_ok"), 0);
+    }
+    lines.insert(0, Line { color: "#1a1a1a", target: String::new(), text: msg!("rep.diag_line", e = err, w = warn) });
+    Section { title: msg!("rep.diag"), lines, problems: err }
 }
 
-fn section_addiff() -> (String, usize) {
+fn section_addiff() -> Section {
     match crate::ad::addiff::collect("all") {
         Ok(r) => {
             let (o, d, h) = (r.objects.len(), r.dns.diffs.len(), r.dhcp.diffs.len());
-            let total = o + d + h;
-            let color = if total == 0 { GREEN } else { AMBER };
-            (
-                format!("<h3>Objets / DNS / DHCP non synchronisés</h3><p style='color:{color}'><b>{o}</b> objet(s) AD, <b>{d}</b> DNS, <b>{h}</b> DHCP divergents.</p>"),
-                usize::from(total > 0),
-            )
+            let any = o + d + h > 0;
+            Section::one(msg!("rep.addiff"), if any { AMBER } else { GREEN }, msg!("rep.addiff_line", o = o, d = d, h = h), usize::from(any))
         }
-        Err(e) => (err_block("Objets / DNS / DHCP non synchronisés", &e.message), 1),
+        Err(e) => failed(msg!("rep.addiff"), e),
     }
 }
 
@@ -290,15 +282,14 @@ mod tests {
     fn escaping_and_subject() {
         assert_eq!(esc("<b a='x'>&\""), "&lt;b a=&#39;x&#39;&gt;&amp;&quot;");
         let mut c = Config::new();
-        assert_eq!(subject_line(&c, "srv", "ok"), "[ASK] srv — ok");
+        assert_eq!(subject_line(&c, "srv", "ok".into()), "[ASK] srv — ok");
         c.insert("mail_subject".into(), " Supervision ".into());
-        assert_eq!(subject_line(&c, "srv", "ok"), "Supervision — ok");
-        assert!(page("<x>", "i", "").contains("&lt;x&gt;"));
+        assert_eq!(subject_line(&c, "srv", "ok".into()), "Supervision — ok");
+        assert!(page("<x>", &"i".into(), "", Lang::Fr).contains("&lt;x&gt;"));
     }
 
     #[test]
-    fn text_and_ports() {
-        assert_eq!(html_to_text("<h3>Ping</h3><div style='x'><b>a</b> &amp; b</div>"), "Ping\na & b");
+    fn ports_and_labels() {
         let mut c = Config::new();
         c.insert("s_port_port".into(), "53, 88, 8000-8002".into());
         assert_eq!(port_list(&c), vec![53, 88, 8000, 8001, 8002]);
@@ -306,17 +297,22 @@ mod tests {
     }
 
     #[test]
-    fn diag_summary_counts() {
-        let (html, err) = diag_html(&crate::ad::diag::demo());
-        assert!(err >= 1);
-        assert!(html.contains("problème(s)"));
+    fn digest_language() {
+        let s = diag_section(&crate::ad::diag::demo());
+        assert!(s.problems >= 1);
+        let mut c = Config::new();
+        let (subject, html) = compose(&c, "srv", std::slice::from_ref(&s));
+        assert!(subject.contains("problème(s) détecté(s)") && html.contains("à surveiller"));
+        c.insert("mail_lang".into(), "en".into());
+        let (subject, html) = compose(&c, "srv", &[s]);
+        assert!(subject.contains("problem(s) detected") && html.contains("to watch") && html.contains("Domain controller DNS"), "{html}");
     }
 
     #[test]
     fn empty_targets() {
-        let (h, p) = run_one(&Config::new(), "ping");
-        assert_eq!(p, 0);
-        assert!(h.contains("Aucune cible"));
+        let s = run_one(&Config::new(), "ping");
+        assert_eq!(s.problems, 0);
+        assert!(s.html(Lang::Fr).contains("Aucune cible"));
         c_targets();
     }
 

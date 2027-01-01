@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Résolution de noms, IP locale, formatage — utilitaires réseau communs.
 
+use crate::msg;
 use crate::{netpolicy, Error, Result};
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs, UdpSocket};
 
@@ -12,13 +13,13 @@ pub fn resolve(host: &str) -> Result<Ipv4Addr> {
     }
     let addrs = (host, 0u16)
         .to_socket_addrs()
-        .map_err(|e| Error::not_found(format!("« {host} » : résolution impossible ({e})")))?;
+        .map_err(|e| Error::not_found(msg!("net.resolve", host = host, e = e)))?;
     for a in addrs {
         if let IpAddr::V4(v4) = a.ip() {
             return Ok(v4);
         }
     }
-    Err(Error::not_found(format!("« {host} » : aucune adresse IPv4 (IPv6 non géré)")))
+    Err(Error::not_found(msg!("net.no_ipv4", host = host)))
 }
 
 /// Résout ET vérifie le périmètre autorisé. Point de passage unique de toutes
@@ -138,7 +139,7 @@ pub fn lookup(q: &str) -> Result<DnsLookup> {
         }
     } else {
         kind = "name";
-        let addrs = (q.as_str(), 0u16).to_socket_addrs().map_err(|e| Error::not_found(format!("« {q} » : résolution impossible ({e})")))?;
+        let addrs = (q.as_str(), 0u16).to_socket_addrs().map_err(|e| Error::not_found(msg!("net.resolve", host = &q, e = e)))?;
         let mut seen = std::collections::BTreeSet::new();
         let mut v6 = Vec::new();
         for a in addrs {
@@ -182,7 +183,7 @@ pub fn hostname() -> String {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "ce serveur".into())
+        .unwrap_or_else(|| "ask".into())
 }
 
 /// Graine pseudo-aléatoire non cryptographique (identifiants de sonde).

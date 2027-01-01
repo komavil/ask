@@ -170,7 +170,7 @@ pub fn view() -> impl IntoView {
                     }
                     let reached = r.done == Some(true);
                     let out: String = r.hops.iter().map(|h| format!("{:>2}  {}  {}  {}\n", h.ttl, if h.ip.is_empty() { "*" } else { &h.ip }, h.host, h.best_rtt().map(ms).unwrap_or_default())).collect();
-                    let summary = if reached { format!("atteint en {} sauts", r.hops.len()) } else { "destination non atteinte".to_string() };
+                    let summary = if reached { tp("atteint en {n} sauts", &[("n", r.hops.len().to_string())]) } else { t("destination non atteinte") };
                     state::journal("Traceroute", &dest, state::now_ms() - t0, if reached { "ok" } else { "ko" }, &summary, &out);
                     state::summarize("trace", if reached { "ok" } else { "ko" }, if reached { tp("{n} sauts", &[("n", r.hops.len().to_string())]) } else { t("bloqué") }, 0);
                 }

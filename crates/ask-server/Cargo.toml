@@ -17,6 +17,7 @@ path = "src/main.rs"
 ask-core = { path = "../ask-core" }
 serde.workspace = true
 serde_json.workspace = true
+ask-msg = { path = "../ask-msg" }
 axum = { version = "0.8", default-features = false, features = ["json", "query", "form", "tokio", "http1"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal", "io-util"] }
 hyper = { version = "1", features = ["server", "http1"] }

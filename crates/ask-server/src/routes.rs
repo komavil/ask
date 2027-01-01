@@ -4,7 +4,8 @@
 //! sérialisées par serde. Les traitements longs passent par `api::job`
 //! (JSON) ou `sse::spawn` (flux en direct).
 
-use crate::api::{exclusive, job, ApiError, ApiJson, ApiQuery, ApiResult, AppState};
+use ask_core::msg;
+use crate::api::{exclusive, job, ApiError, ApiJson, ApiQuery, ApiResult, AppState, Json};
 use crate::{assets, auth, sse, upgrade};
 use ask_core::{ad, config, deploy, dhcp, discover, geoip, journal, loopcheck, netdiag, netmap, oui, ping, portcheck, privilege, revert, scheduler, service, share, snmpscan, trace, update, validate, Error};
 use axum::body::{Body, Bytes};
@@ -13,7 +14,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -120,9 +121,9 @@ pub fn router(st: AppState) -> Router {
         .route("/api/netinfo", get(netinfo))
         .route("/api/access", get(access))
         .route("/api/dns", get(dns))
-        .route("/api/journal", get(|| async { Json(json!({ "entries": journal::list().into_iter().map(|mut e| { e.output.clear(); e }).collect::<Vec<_>>(), "max": journal::MAX_ENTRIES })) }).post(journal_add))
+        .route("/api/journal", get(|| async { Json(json!({ "entries": journal::list().into_iter().map(|mut e| { e.output = Default::default(); e }).collect::<Vec<_>>(), "max": journal::MAX_ENTRIES })) }).post(journal_add))
         .route("/api/journal/entry", get(journal_entry))
-        .route("/api/journal/clear", post(|| async { journal::clear(); ok("Journal vidé.") }))
+        .route("/api/journal/clear", post(|| async { journal::clear(); ok(msg!("journal.cleared")) }))
         .route("/api/update", get(update_status))
         .route("/api/update/check", post(update_check))
         .route("/api/update/consent", post(update_consent))
@@ -218,7 +219,7 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
     let path = req.uri().path().to_string();
     let host = hdr(&req, header::HOST).to_string();
     let mut resp = if !st.auth.host_allowed(&host) {
-        (StatusCode::MISDIRECTED_REQUEST, "hôte non autorisé (ASK_ALLOWED_HOSTS)").into_response()
+        (StatusCode::MISDIRECTED_REQUEST, msg!("srv.host").text(page_lang(req.headers()))).into_response()
     } else if path == "/healthz" {
         next.run(req).await
     } else {
@@ -226,7 +227,7 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
         let authed = st.auth.check(hdr(&req, header::AUTHORIZATION), hdr(&req, header::COOKIE));
         let origin = hdr(&req, header::ORIGIN).to_string();
         if req.method() == Method::POST && !origin.is_empty() && !auth::origin_matches(&origin, &host) {
-            ApiError { status: StatusCode::FORBIDDEN, code: "forbidden_origin", message: "origine refusée".into() }.into_response()
+            ApiError { status: StatusCode::FORBIDDEN, code: "forbidden_origin", message: msg!("srv.origin") }.into_response()
         } else if !authed && !public {
             if req.method() == Method::GET && !path.starts_with("/api/") && assets::has_ui() {
                 // Interface embarquée : ses fichiers (sans secret) sont servis sans session ; elle affiche
@@ -234,7 +235,7 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
                 next.run(req).await
             } else if req.method() == Method::GET && !path.starts_with("/api/") {
                 let failed = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "e=1"));
-                html(StatusCode::OK, assets::login_page(failed))
+                html(StatusCode::OK, assets::login_page(failed, page_lang(req.headers())))
             } else {
                 ApiError::unauthorized().into_response()
             }
@@ -246,22 +247,32 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
     resp
 }
 
+/// Langue des pages sans JavaScript : première langue demandée par le navigateur.
+fn page_lang(h: &HeaderMap) -> ask_core::Lang {
+    let l = h.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_ascii_lowercase();
+    if l.is_empty() || l.starts_with("fr") {
+        ask_core::Lang::Fr
+    } else {
+        ask_core::Lang::En
+    }
+}
+
 fn html(status: StatusCode, body: String) -> Response {
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
 }
 
 async fn static_files(req: Request) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
-        return ApiError { status: StatusCode::METHOD_NOT_ALLOWED, code: "method_not_allowed", message: "méthode non autorisée".into() }.into_response();
+        return ApiError { status: StatusCode::METHOD_NOT_ALLOWED, code: "method_not_allowed", message: msg!("srv.method") }.into_response();
     }
     let path = req.uri().path();
     if path.starts_with("/api/") {
-        return ApiError { status: StatusCode::NOT_FOUND, code: "not_found", message: "route inconnue (voir /api/routes)".into() }.into_response();
+        return ApiError { status: StatusCode::NOT_FOUND, code: "not_found", message: msg!("srv.not_found") }.into_response();
     }
     let rel = path.trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
     if rel.split('/').any(|s| s == ".." || s.starts_with('.')) {
-        return (StatusCode::NOT_FOUND, "introuvable").into_response();
+        return (StatusCode::NOT_FOUND, msg!("srv.not_found").text(ask_core::Lang::En)).into_response();
     }
     if let Some(bytes) = assets::get(rel) {
         // Fichiers à nom haché (assets/) : immuables ; le reste (index.html…) n'est pas mis en cache.
@@ -278,7 +289,7 @@ async fn static_files(req: Request) -> Response {
     if rel == "index.html" {
         return html(StatusCode::OK, assets::route_list_page());
     }
-    (StatusCode::NOT_FOUND, "introuvable").into_response()
+    (StatusCode::NOT_FOUND, msg!("srv.not_found").text(ask_core::Lang::En)).into_response()
 }
 
 // ───────────────────────────── Session ─────────────────────────────
@@ -309,7 +320,7 @@ async fn login(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> R
     if !st.auth.check_token(token.trim()) {
         // Ralentit l'essai de jetons.
         tokio::time::sleep(Duration::from_millis(600)).await;
-        return if is_json { ApiError { status: StatusCode::UNAUTHORIZED, code: "unauthorized", message: "jeton invalide".into() }.into_response() } else { Redirect::to("/?e=1").into_response() };
+        return if is_json { ApiError { status: StatusCode::UNAUTHORIZED, code: "unauthorized", message: msg!("srv.token") }.into_response() } else { Redirect::to("/?e=1").into_response() };
     }
     let secure = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.eq_ignore_ascii_case("https"));
     let cookie = format!(
@@ -401,7 +412,7 @@ struct IdQ {
 }
 
 async fn journal_entry(ApiQuery(q): ApiQuery<IdQ>) -> ApiResult<Json<journal::Entry>> {
-    journal::get(q.id).map(Json).ok_or_else(|| Error::not_found("entrée du journal introuvable").into())
+    journal::get(q.id).map(Json).ok_or_else(|| Error::not_found(msg!("journal.missing")).into())
 }
 
 async fn update_status() -> Json<update::Status> {
@@ -409,7 +420,7 @@ async fn update_status() -> Json<update::Status> {
 }
 
 fn update_busy() -> ApiError {
-    ApiError::conflict("mise à jour déjà en cours")
+    ApiError::conflict(msg!("upd.running"))
 }
 
 async fn update_check(State(st): State<AppState>, ApiJson(_): ApiJson<Value>) -> ApiResult<Json<update::Status>> {
@@ -437,7 +448,7 @@ async fn update_consent(ApiJson(q): ApiJson<ConsentQ>) -> ApiResult<Json<update:
 async fn update_install(State(st): State<AppState>, ApiJson(_): ApiJson<Value>) -> ApiResult<Json<update::Status>> {
     let s = update::status(upgrade::facts());
     if !s.installable {
-        return Err(Error::invalid("aucune version installable : lancer d'abord une recherche").into());
+        return Err(Error::invalid(msg!("upd.nothing")).into());
     }
     upgrade::start_install(st.listen.port).map_err(|_| update_busy())?;
     Ok(Json(update::status(upgrade::facts())))
@@ -527,8 +538,8 @@ fn is_demo(s: &Option<String>) -> bool {
     matches!(s.as_deref(), Some("1" | "true" | "yes"))
 }
 
-fn ok(msg: impl Into<String>) -> Json<Value> {
-    Json(json!({ "ok": msg.into() }))
+fn ok(m: ask_core::Msg) -> Json<Value> {
+    Json(json!({ "ok": m }))
 }
 
 const T_SHORT: Duration = Duration::from_secs(30);
@@ -566,7 +577,7 @@ async fn port(State(st): State<AppState>, ApiQuery(q): ApiQuery<PortQ>) -> ApiRe
     let port = validate::port(q.port.unwrap_or(0))?;
     let t = q.timeout.unwrap_or(3.0);
     if !(0.1..=30.0).contains(&t) {
-        return Err(Error::invalid("timeout : 0,1 à 30 s").into());
+        return Err(Error::invalid(msg!("val.timeout")).into());
     }
     job(&st, T_SHORT + Duration::from_secs(10), move || {
         let ip = ask_core::net::resolve_target(&host)?;
@@ -596,7 +607,7 @@ async fn rdns(State(st): State<AppState>, ApiQuery(q): ApiQuery<IpQ>) -> ApiResu
 }
 
 async fn geoip_update(State(st): State<AppState>) -> ApiResult<Json<Value>> {
-    let g = exclusive(&st.locks.dbupdate, "mise à jour de base")?;
+    let g = exclusive(&st.locks.dbupdate, msg!("job.db"))?;
     job(&st, T_LONG, move || {
         let _g = g;
         geoip::update().map(|m| json!({ "ok": m }))
@@ -605,7 +616,7 @@ async fn geoip_update(State(st): State<AppState>) -> ApiResult<Json<Value>> {
 }
 
 async fn oui_update(State(st): State<AppState>) -> ApiResult<Json<Value>> {
-    let g = exclusive(&st.locks.dbupdate, "mise à jour de base")?;
+    let g = exclusive(&st.locks.dbupdate, msg!("job.db"))?;
     job(&st, T_LONG, move || {
         let _g = g;
         oui::update().map(|m| json!({ "ok": m }))
@@ -634,7 +645,7 @@ struct LoopQ {
 async fn loop_check(State(st): State<AppState>, ApiQuery(q): ApiQuery<LoopQ>) -> ApiResult<Json<loopcheck::BroadcastResult>> {
     let secs = validate::bounded("seconds", q.seconds.unwrap_or(5), 2, 60)?;
     let port = validate::port(q.port.unwrap_or(50137))?;
-    let g = exclusive(&st.locks.loopcheck, "sonde de boucle")?;
+    let g = exclusive(&st.locks.loopcheck, msg!("job.loop"))?;
     job(&st, Duration::from_secs(secs + 30), move || {
         let _g = g;
         loopcheck::run(port, secs)
@@ -668,7 +679,7 @@ struct SecsQ {
 
 async fn dhcp_scan(State(st): State<AppState>, ApiQuery(q): ApiQuery<SecsQ>) -> ApiResult<Json<dhcp::ScanResult>> {
     let secs = validate::bounded("seconds", q.seconds.unwrap_or(5), 2, 30)?;
-    let g = exclusive(&st.locks.dhcp, "détection DHCP")?;
+    let g = exclusive(&st.locks.dhcp, msg!("job.dhcp"))?;
     job(&st, Duration::from_secs(secs + 30), move || {
         let _g = g;
         dhcp::scan(secs)
@@ -698,7 +709,7 @@ async fn snmp_scan_sse(State(st): State<AppState>, ApiJson(r): ApiJson<SnmpReq>)
         ask_core::netpolicy::check(*ip)?;
     }
     let community = validate::community(&r.community)?;
-    let g = exclusive(&st.locks.snmpscan, "scan SNMP")?;
+    let g = exclusive(&st.locks.snmpscan, msg!("job.snmp"))?;
     Ok(sse::spawn(st.permit()?, move |s| {
         let _g = g;
         snmpscan::scan_stream(&ips, &community, s);
@@ -709,7 +720,7 @@ async fn snmp_scan_sse(State(st): State<AppState>, ApiJson(r): ApiJson<SnmpReq>)
 async fn snmp_scan(State(st): State<AppState>, ApiJson(r): ApiJson<SnmpReq>) -> ApiResult<Json<snmpscan::ScanResult>> {
     let ips = validate::range(&r.range)?;
     let c = validate::community(&r.community)?;
-    let g = exclusive(&st.locks.snmpscan, "scan SNMP")?;
+    let g = exclusive(&st.locks.snmpscan, msg!("job.snmp"))?;
     job(&st, T_LONG, move || {
         let _g = g;
         Ok(snmpscan::scan(&ips, &c))
@@ -739,7 +750,7 @@ async fn share_state(State(st): State<AppState>, ApiQuery(q): ApiQuery<WanLanQ>)
 }
 
 async fn share_ics_on(State(st): State<AppState>, ApiJson(r): ApiJson<share::IcsOn>) -> ApiResult<Json<share::Done>> {
-    let g = exclusive(&st.locks.system, "modification réseau")?;
+    let g = exclusive(&st.locks.system, msg!("job.net"))?;
     job(&st, T_SNMP, move || {
         let _g = g;
         share::ics_on(&r)
@@ -748,7 +759,7 @@ async fn share_ics_on(State(st): State<AppState>, ApiJson(r): ApiJson<share::Ics
 }
 
 async fn share_ics_off(State(st): State<AppState>) -> ApiResult<Json<share::Done>> {
-    let g = exclusive(&st.locks.system, "modification réseau")?;
+    let g = exclusive(&st.locks.system, msg!("job.net"))?;
     job(&st, T_SNMP, move || {
         let _g = g;
         share::ics_off()
@@ -757,7 +768,7 @@ async fn share_ics_off(State(st): State<AppState>) -> ApiResult<Json<share::Done
 }
 
 async fn share_manual(State(st): State<AppState>, ApiJson(r): ApiJson<share::Manual>) -> ApiResult<Json<share::Done>> {
-    let g = exclusive(&st.locks.system, "modification réseau")?;
+    let g = exclusive(&st.locks.system, msg!("job.net"))?;
     job(&st, T_SNMP, move || {
         let _g = g;
         share::manual(&r)
@@ -766,7 +777,7 @@ async fn share_manual(State(st): State<AppState>, ApiJson(r): ApiJson<share::Man
 }
 
 async fn share_clear(State(st): State<AppState>, ApiJson(r): ApiJson<share::Clear>) -> ApiResult<Json<share::Done>> {
-    let g = exclusive(&st.locks.system, "modification réseau")?;
+    let g = exclusive(&st.locks.system, msg!("job.net"))?;
     job(&st, T_SNMP, move || {
         let _g = g;
         share::clear(&r)
@@ -809,7 +820,7 @@ async fn discover_apply(State(st): State<AppState>, ApiJson(b): ApiJson<ApplyB>)
     let p = b.p;
     p.check()?;
     let revert_secs = if b.revert_secs == 0 { 0 } else { validate::bounded("revert_secs", b.revert_secs, revert::MIN_SECS, revert::MAX_SECS)? };
-    let g = exclusive(&st.locks.system, "modification réseau")?;
+    let g = exclusive(&st.locks.system, msg!("job.net"))?;
     job(&st, T_SNMP, move || {
         let _g = g;
         // Photo AVANT modification (interface de base).
@@ -914,7 +925,7 @@ struct ServiceB {
 
 async fn service_install(State(st): State<AppState>, ApiJson(b): ApiJson<ServiceB>) -> ApiResult<Json<Value>> {
     let port = validate::port(b.port.unwrap_or(8137))?;
-    let g = exclusive(&st.locks.system, "opération de service")?;
+    let g = exclusive(&st.locks.system, msg!("job.service"))?;
     job(&st, Duration::from_secs(120), move || {
         let _g = g;
         service::install(port, b.lan, &b.account, &b.password).map(|m| json!({ "ok": m }))
@@ -923,7 +934,7 @@ async fn service_install(State(st): State<AppState>, ApiJson(b): ApiJson<Service
 }
 
 async fn service_uninstall(State(st): State<AppState>) -> ApiResult<Json<Value>> {
-    let g = exclusive(&st.locks.system, "opération de service")?;
+    let g = exclusive(&st.locks.system, msg!("job.service"))?;
     job(&st, Duration::from_secs(120), move || {
         let _g = g;
         service::uninstall().map(|m| json!({ "ok": m }))
@@ -949,7 +960,7 @@ async fn config_save(ApiJson(body): ApiJson<BTreeMap<String, Value>>) -> ApiResu
             Value::Bool(b) => if b { "1" } else { "0" }.to_string(),
             Value::Number(n) => n.to_string(),
             Value::Null => String::new(),
-            _ => return Err(Error::invalid(format!("« {k} » : valeur scalaire attendue")).into()),
+            _ => return Err(Error::invalid(msg!("config.scalar", k = &k)).into()),
         };
         values.insert(k, s);
     }
@@ -962,7 +973,7 @@ async fn config_save(ApiJson(body): ApiJson<BTreeMap<String, Value>>) -> ApiResu
     if let Some(e) = err {
         return Err(e.into());
     }
-    Ok(ok("Configuration enregistrée."))
+    Ok(ok(msg!("config.saved")))
 }
 
 async fn config_test(State(st): State<AppState>) -> ApiResult<Json<Value>> {
@@ -979,7 +990,7 @@ struct NetmapB {
 
 async fn netmap_run(State(st): State<AppState>, ApiJson(b): ApiJson<NetmapB>) -> ApiResult<Json<netmap::Map>> {
     if b.devices.len() > validate::MAX_DEVICES {
-        return Err(Error::invalid(format!("trop d'équipements (max {})", validate::MAX_DEVICES)).into());
+        return Err(Error::invalid(msg!("common.too_many", max = validate::MAX_DEVICES)).into());
     }
     job(&st, Duration::from_secs(300), move || netmap::discover(&b.devices)).await
 }
@@ -988,7 +999,7 @@ async fn netmap_compat(ApiQuery(q): ApiQuery<DemoQ>) -> ApiResult<Json<netmap::M
     if is_demo(&q.demo) {
         Ok(Json(netmap::demo()))
     } else {
-        Err(Error::invalid("utiliser POST /api/netmap (ou ?demo=1)").into())
+        Err(Error::invalid(msg!("map.use_post")).into())
     }
 }
 
@@ -1002,9 +1013,9 @@ async fn deploy_sse(State(st): State<AppState>, ApiJson(r): ApiJson<deploy::Requ
     let known = dir.as_ref().map(|d| deploy::os_list(d)).unwrap_or_else(|| vec![r.os.trim().to_string()]);
     deploy::build_args(&r, &known)?;
     if dir.is_none() {
-        return Err(Error::not_found("dossier deploy/ introuvable (le placer à côté de ask ou définir ASK_DEPLOY_DIR)").into());
+        return Err(Error::not_found(msg!("deploy.no_dir_hint")).into());
     }
-    let g = exclusive(&st.locks.deploy, "déploiement")?;
+    let g = exclusive(&st.locks.deploy, msg!("job.deploy"))?;
     Ok(sse::spawn(st.permit()?, move |s| {
         let _g = g;
         deploy::run(&r, s)
@@ -1043,6 +1054,74 @@ mod tests {
             let (st, _, _) = call(&a, wrong, r.path, &[], "").await;
             assert_eq!(st, StatusCode::METHOD_NOT_ALLOWED, "{} {}", r.method, r.path);
         }
+    }
+
+    /// Réponses réelles de chaque route, textes du moteur mis en anglais comme dans l'interface : aucun
+    /// français. Routes sans appel : celles qui changeraient la machine, le réseau ou des fichiers, ou qui
+    /// demandent Internet, et le journal (chaque entrée garde la langue de son lancement) ; leurs textes sont contrôlés dans `ask-msg` (catalogue et code source).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reponses_en_anglais() {
+        const SKIP: &[&str] = &[
+            "/api/journal", "/api/routes", "/api/login", "/api/logout", "/api/journal/clear", "/api/update/check", "/api/update/consent", "/api/update/install", "/api/update/pkexec",
+            "/api/geoip/update", "/api/oui/update", "/api/discover/confirm", "/api/config/test", "/api/service/uninstall", "/api/share/ics_off",
+        ];
+        // (méthode, adresse, corps) : au moins un appel par route, réussi ou refusé.
+        let snmp = r#"{"ips":"127.0.0.1","community":"public","mac":"00:11:22:33:44:55"}"#;
+        let bad = r#"{"ips":"x","community":"","mac":"zz","range":"x"}"#;
+        let mut calls: Vec<(&str, &str, &str)> = vec![
+            ("GET", "/api/session", ""), ("GET", "/api/version", ""), ("GET", "/api/netinfo", ""), ("GET", "/api/access", ""), ("GET", "/api/nope", ""),
+            ("GET", "/api/dns?q=127.0.0.1", ""), ("GET", "/api/dns?q=a_b!", ""), ("GET", "/api/dns?q=ask.invalid", ""),
+            ("GET", "/api/journal/entry?id=0", ""), ("POST", "/api/journal", "{\"tool\":\"\"}"), ("GET", "/api/update", ""), ("GET", "/api/scheduler/status", ""),
+            ("GET", "/api/ping?host=127.0.0.1&count=1", ""), ("GET", "/api/ping?host=a_b!", ""), ("GET", "/api/ping?host=ask.invalid&count=1", ""),
+            ("GET", "/api/traceroute?host=127.0.0.1&max_hops=2&queries=1", ""), ("GET", "/api/trace?host=a_b!", ""),
+            ("GET", "/api/port?host=127.0.0.1&port=1&timeout=1", ""), ("GET", "/api/port?host=127.0.0.1&port=99999", ""),
+            ("GET", "/api/resolve?host=ask.invalid", ""), ("GET", "/api/rdns?ip=x", ""), ("GET", "/api/blockcheck?host=127.0.0.1&port=1", ""), ("GET", "/api/blockcheck?host=127.0.0.1&port=0", ""),
+            ("GET", "/api/geoip/status", ""), ("GET", "/api/oui/status", ""), ("GET", "/api/oui/lookup?mac=zz", ""),
+            ("GET", "/api/loopcheck?seconds=x", ""), ("GET", "/api/loopcheck?seconds=1&port=99999", ""), ("GET", "/api/loop/dupping?host=127.0.0.1&count=2", ""), ("GET", "/api/loop/dupping?host=a_b!", ""), ("GET", "/api/dhcp/scan?seconds=x", ""),
+            ("GET", "/api/share/adapters", ""), ("GET", "/api/share/status", ""), ("GET", "/api/share/state?wan=a&lan=b", ""),
+            ("POST", "/api/share/ics_on", r#"{"pub":"","priv":"","scope":"x","prefix":"99"}"#), ("POST", "/api/share/manual", r#"{"ad":"","ip":"x","prefix":"99","mtu":"1","vlan":"9999","wan":""}"#), ("POST", "/api/share/clear", r#"{"ad":"","wan":""}"#),
+            ("GET", "/api/discover/ifaces", ""), ("GET", "/api/discover/scan?demo=1", ""), ("GET", "/api/discover/scan?iface=;x&secs=1", ""), ("GET", "/api/discover/profiles", ""),
+            ("POST", "/api/discover/apply", r#"{"iface":"lo","mode":"static","ip":"x","mask":"y","gw":"","mtu":"1","vlan":"9999","revert_secs":60}"#), ("POST", "/api/discover/profile/save", r#"{"name":""}"#), ("POST", "/api/discover/profile/delete", r#"{"name":""}"#),
+            ("GET", "/api/adrepl?demo=1", ""), ("GET", "/api/adrepl", ""), ("GET", "/api/addiag?demo=1", ""), ("GET", "/api/addiag", ""), ("GET", "/api/addiag/stream?demo=1", ""), ("GET", "/api/addiag/stream", ""),
+            ("GET", "/api/addiff?type=all&demo=1", ""), ("GET", "/api/addiff?type=all", ""), ("GET", "/api/addiff?type=zz&demo=1", ""), ("GET", "/api/adfix/actions", ""),
+            ("POST", "/api/adfix", r#"{"action":"zz","dc":"dc1"}"#), ("POST", "/api/adfix", r#"{"action":"queue","dc":";x"}"#),
+            ("GET", "/api/service/status", ""), ("POST", "/api/service/install", r#"{"port":0}"#), ("GET", "/api/config", ""), ("POST", "/api/config", r#"{"zz":"1"}"#),
+            ("POST", "/api/netmap", r#"{"devices":[]}"#), ("POST", "/api/netmap", r#"{"devices":[{"method":"snmp","ip":"127.0.0.1","user":"","pass":"public"}]}"#), ("GET", "/api/netmap/demo", ""), ("GET", "/api/netmap?demo=1", ""),
+            ("GET", "/api/deploy/list", ""), ("POST", "/api/deploy", r#"{"kind":"zz"}"#), ("POST", "/api/deploy", "{"),
+        ];
+        for p in ["/api/loop/snmp", "/api/switch/findport", "/api/switch/health", "/api/switch/stp"] {
+            calls.extend([("POST", p, snmp), ("POST", p, bad)]);
+        }
+        for p in ["/api/snmpscan", "/api/snmpscan/stream"] {
+            calls.extend([("POST", p, r#"{"range":"127.0.0.1/32","community":"public"}"#), ("POST", p, bad)]);
+        }
+        for r in ROUTES.iter().filter(|r| r.path.starts_with("/api/") && !SKIP.contains(&r.path)) {
+            assert!(calls.iter().any(|c| c.0 == r.method && c.1.split('?').next() == Some(r.path)), "route sans contrôle de langue : {} {}", r.method, r.path);
+        }
+        // Libellés traduits par l'interface (contrôlés dans ask-ui/tests/i18n.rs).
+        fn texts(v: &Value, out: &mut Vec<String>) {
+            match v {
+                Value::String(s) => out.push(s.clone()),
+                Value::Array(a) => a.iter().for_each(|x| texts(x, out)),
+                Value::Object(o) => o.iter().filter(|(k, _)| !["label", "hint"].contains(&k.as_str())).for_each(|(_, x)| texts(x, out)),
+                _ => {}
+            }
+        }
+        let a = app("");
+        let mut left = Vec::new();
+        for (m, uri, body) in calls {
+            let (st, _, text) = call(&a, m, uri, &[("content-type", "application/json")], body).await;
+            assert_ne!(st, StatusCode::METHOD_NOT_ALLOWED, "{m} {uri}");
+            let docs: Vec<&str> = if text.starts_with("event:") || text.contains("\ndata:") || text.starts_with("data:") { text.lines().filter_map(|l| l.strip_prefix("data:")).collect() } else { vec![text.as_str()] };
+            for d in docs {
+                let mut v: Value = serde_json::from_str(d).unwrap_or_else(|e| panic!("{m} {uri} : {e} : {d}"));
+                ask_msg::localize(&mut v, ask_core::Lang::En);
+                let mut t = Vec::new();
+                texts(&v, &mut t);
+                left.extend(t.into_iter().filter(|s| ask_msg::french(s)).map(|s| format!("{m} {uri} {body} → {s}")));
+            }
+        }
+        assert!(left.is_empty(), "français dans l'interface anglaise :\n{}", left.join("\n"));
     }
 
     #[tokio::test]

@@ -2,6 +2,7 @@
 //! Téléchargement HTTPS natif (rustls + racines webpki embarquées) : plus de
 //! `curl`, `gunzip` ni PowerShell pour mettre à jour les bases hors ligne.
 
+use crate::msg;
 use crate::{Error, Result};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,12 +37,12 @@ fn agent() -> ureq::Agent {
 /// `gunzip`, décompresse au vol. Renvoie la taille écrite.
 pub fn fetch_to(url: &str, dest: &Path, gunzip: bool) -> Result<u64> {
     if !url.starts_with("https://") {
-        return Err(Error::invalid("URL HTTPS requise"));
+        return Err(Error::invalid(msg!("dl.https")));
     }
-    let resp = agent().get(url).call().map_err(|e| Error::failed(format!("{url} : {e}")))?;
+    let resp = agent().get(url).call().map_err(|e| Error::failed(msg!("common.at_error", x = url, e = e.to_string())))?;
     let body = resp.into_body().into_reader().take(MAX_BYTES);
     let tmp: PathBuf = dest.with_extension("part");
-    let mut out = std::fs::File::create(&tmp).map_err(|e| Error::failed(format!("{} : {e}", tmp.display())))?;
+    let mut out = std::fs::File::create(&tmp).map_err(|e| Error::failed(msg!("common.at_error", x = tmp.display(), e = e)))?;
     let n = if gunzip {
         std::io::copy(&mut flate2::read::GzDecoder::new(body).take(MAX_BYTES * 8), &mut out)
     } else {
@@ -50,21 +51,21 @@ pub fn fetch_to(url: &str, dest: &Path, gunzip: bool) -> Result<u64> {
     }
     .map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        Error::failed(format!("téléchargement interrompu : {e}"))
+        Error::failed(msg!("dl.interrupted", e = e))
     })?;
     drop(out);
     if n == 0 {
         let _ = std::fs::remove_file(&tmp);
-        return Err(Error::failed("fichier téléchargé vide"));
+        return Err(Error::failed(msg!("dl.empty")));
     }
-    std::fs::rename(&tmp, dest).map_err(|e| Error::failed(format!("{} : {e}", dest.display())))?;
+    std::fs::rename(&tmp, dest).map_err(|e| Error::failed(msg!("common.at_error", x = dest.display(), e = e)))?;
     Ok(n)
 }
 
 /// Télécharge un petit document texte (JSON d'API) en mémoire, `max` octets au plus.
 pub fn fetch_text(url: &str, max: u64) -> Result<String> {
     if !url.starts_with("https://") {
-        return Err(Error::invalid("URL HTTPS requise"));
+        return Err(Error::invalid(msg!("dl.https")));
     }
     tls_init();
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -72,9 +73,9 @@ pub fn fetch_text(url: &str, max: u64) -> Result<String> {
         .user_agent(concat!("ask/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let resp = agent.get(url).header("Accept", "application/vnd.github+json").call().map_err(|e| Error::failed(format!("{url} : {e}")))?;
+    let resp = agent.get(url).header("Accept", "application/vnd.github+json").call().map_err(|e| Error::failed(msg!("common.at_error", x = url, e = e.to_string())))?;
     let mut s = String::new();
-    resp.into_body().into_reader().take(max).read_to_string(&mut s).map_err(|e| Error::failed(format!("lecture de la réponse : {e}")))?;
+    resp.into_body().into_reader().take(max).read_to_string(&mut s).map_err(|e| Error::failed(msg!("dl.read", e = e)))?;
     Ok(s)
 }
 

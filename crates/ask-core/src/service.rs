@@ -10,67 +10,80 @@
 //! (jamais en ligne de commande), et le droit « ouvrir une session en tant
 //! que service » est accordé via LSA.
 
+use crate::{msg, Msg};
 use crate::{validate, Error, Result};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 pub struct Status {
-    pub status: String,
+    pub status: Msg,
+    /// `unknown` | `missing` | `running` | `stopped` | `starting` | `stopping` | `other` | `windows_only`
+    pub state: &'static str,
     pub supported: bool,
 }
 
 /// Installe (ou met à jour) puis démarre le service. Compte vide = LocalSystem.
-pub fn install(port: u16, lan: bool, account: &str, password: &str) -> Result<String> {
+pub fn install(port: u16, lan: bool, account: &str, password: &str) -> Result<Msg> {
     let port = validate::port(u32::from(port))?;
     let account = if account.trim().is_empty() { String::new() } else { validate::windows_account(account)? };
     if !password.is_empty() {
         validate::secret(password)?;
     }
     if account.is_empty() && !password.is_empty() {
-        return Err(Error::invalid("mot de passe fourni sans compte"));
+        return Err(Error::invalid(msg!("svc.pass_alone")));
     }
     #[cfg(windows)]
     {
         win::install_raw(port, lan, &account, password).map_err(Error::failed)?;
-        Ok(format!("Service « ASK » installé et démarré (port {port}{}).", if lan { ", réseau local" } else { "" }))
+        Ok(if lan { msg!("svc.installed_lan", port = port) } else { msg!("svc.installed", port = port) })
     }
     #[cfg(not(windows))]
     {
         let _ = (port, lan, account);
-        Err(crate::error::windows_only("Service"))
+        Err(crate::error::windows_only(msg!("svc.f_feature")))
     }
 }
 
-pub fn uninstall() -> Result<String> {
+pub fn uninstall() -> Result<Msg> {
     #[cfg(windows)]
     {
         win::uninstall_raw().map_err(Error::failed)?;
-        Ok("Service « ASK » supprimé.".into())
+        Ok(msg!("svc.deleted"))
     }
     #[cfg(not(windows))]
-    Err(crate::error::windows_only("Service"))
+    Err(crate::error::windows_only(msg!("svc.f_feature")))
 }
 
 pub fn status() -> Status {
     #[cfg(windows)]
     {
-        Status { status: win::status(), supported: true }
+        let state = win::status();
+        let status = match state {
+            "missing" => msg!("svc.s_missing"),
+            "running" => msg!("svc.s_running"),
+            "stopped" => msg!("svc.s_stopped"),
+            "starting" => msg!("svc.s_starting"),
+            "stopping" => msg!("svc.s_stopping"),
+            "other" => msg!("svc.s_other"),
+            _ => msg!("svc.s_unknown"),
+        };
+        Status { status, state, supported: true }
     }
     #[cfg(not(windows))]
-    Status { status: "Windows uniquement".into(), supported: false }
+    Status { status: msg!("svc.s_windows"), state: "windows_only", supported: false }
 }
 
 /// Après une mise à jour du service : arrêt, démarrage de la nouvelle version, puis `check` (le port répond)
 /// pendant 30 s au plus. Échec : arrêt, `restore` (ancienne version remise en place), redémarrage.
-pub fn restart_after_update(check: &dyn Fn() -> bool, restore: &dyn Fn() -> bool) -> Result<String> {
+pub fn restart_after_update(check: &dyn Fn() -> bool, restore: &dyn Fn() -> bool) -> Result<Msg> {
     #[cfg(windows)]
     {
-        win::restart_checked(check, restore).map(|_| "Service « ASK » redémarré sur la nouvelle version.".to_string()).map_err(Error::failed)
+        win::restart_checked(check, restore).map(|_| msg!("svc.restarted")).map_err(Error::failed)
     }
     #[cfg(not(windows))]
     {
         let _ = (check, restore);
-        Err(crate::error::windows_only("Service"))
+        Err(crate::error::windows_only(msg!("svc.f_feature")))
     }
 }
 
@@ -88,6 +101,7 @@ pub fn dispatch(port: u16, lan: bool, serve: fn(u16, bool)) {
 #[cfg(windows)]
 #[allow(clippy::upper_case_acronyms, clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 mod win {
+    use crate::{msg, Msg};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, Ordering};
     use std::time::Duration;
@@ -252,8 +266,8 @@ mod win {
 
     /// Emplacement STABLE et accessible à LocalSystem : `%ProgramData%\ASK\ask.exe`.
     /// Le service y pointe toujours (jamais un profil utilisateur → « accès refusé »).
-    fn target_exe() -> Result<PathBuf, String> {
-        let pd = std::env::var("ProgramData").map_err(|_| "%ProgramData% introuvable".to_string())?;
+    fn target_exe() -> Result<PathBuf, Msg> {
+        let pd = std::env::var("ProgramData").map_err(|_| msg!("svc.programdata"))?;
         let dir = PathBuf::from(pd).join("ASK");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         Ok(dir.join("ask.exe"))
@@ -270,21 +284,21 @@ mod win {
         }
     }
 
-    unsafe fn start_service(svc: isize) -> Result<(), String> {
+    unsafe fn start_service(svc: isize) -> Result<(), Msg> {
         for _ in 0..25 {
             if StartServiceW(svc, 0, std::ptr::null()) != 0 {
                 return Ok(());
             }
             match std::io::Error::last_os_error().raw_os_error() {
                 Some(1056) => return Ok(()), // déjà en cours
-                Some(1069) => return Err("démarrage : échec d'ouverture de session (compte/mot de passe du service ?)".into()),
-                Some(1058) => return Err("le service est désactivé".into()),
-                Some(5) => return Err("démarrage : accès refusé".into()),
+                Some(1069) => return Err(msg!("svc.logon")),
+                Some(1058) => return Err(msg!("svc.disabled")),
+                Some(5) => return Err(msg!("svc.denied")),
                 _ => {} // transitoire (arrêt en cours) → on réessaie
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        Err(format!("démarrage du service échoué : {}", std::io::Error::last_os_error()))
+        Err(msg!("svc.start", e = std::io::Error::last_os_error()))
     }
 
     /// Définit le compte sous lequel tourne le service. Le droit « ouvrir une
@@ -296,19 +310,16 @@ mod win {
     /// l'exécution, et journalisé en clair par l'audit de création de processus
     /// (événement 4688 avec la ligne de commande activée). Ici le mot de passe
     /// ne quitte jamais la mémoire du processus.
-    fn set_account(account: &str, password: &str) -> Result<(), String> {
+    fn set_account(account: &str, password: &str) -> Result<(), Msg> {
         unsafe {
             let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
             if scm == 0 {
-                return Err(format!(
-                    "OpenSCManager a échoué : {}",
-                    std::io::Error::last_os_error()
-                ));
+                return Err(msg!("svc.call", f = "OpenSCManager", e = std::io::Error::last_os_error()));
             }
             let name = wide("ASK");
             let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_ALL_ACCESS);
             if svc == 0 {
-                let e = format!("OpenService a échoué : {}", std::io::Error::last_os_error());
+                let e = msg!("svc.call", f = "OpenService", e = std::io::Error::last_os_error());
                 CloseServiceHandle(scm);
                 return Err(e);
             }
@@ -330,10 +341,7 @@ mod win {
                 std::ptr::null(),
             );
             let result = if ok == 0 {
-                Err(format!(
-                    "compte de service refusé : {}",
-                    std::io::Error::last_os_error()
-                ))
+                Err(msg!("svc.account", e = std::io::Error::last_os_error()))
             } else {
                 Ok(())
             };
@@ -346,7 +354,7 @@ mod win {
     /// Accorde au compte le droit « Ouvrir une session en tant que service »
     /// (SeServiceLogonRight) via l'API LSA — `sc config` ne le fait pas, d'où le
     /// 1069 « échec d'ouverture de session » sinon. Idempotent.
-    fn grant_logon_as_service(account: &str) -> Result<(), String> {
+    fn grant_logon_as_service(account: &str) -> Result<(), Msg> {
         unsafe {
             // Nom → SID.
             let acct = wide(account);
@@ -360,17 +368,14 @@ mod win {
                 dom.as_mut_ptr(), &mut dom_len, &mut use_,
             ) == 0
             {
-                return Err(format!(
-                    "compte « {account} » introuvable (utiliser la forme DOMAINE\\compte) : {}",
-                    std::io::Error::last_os_error()
-                ));
+                return Err(msg!("svc.account_missing", account = account, e = std::io::Error::last_os_error()));
             }
             // Stratégie LSA : POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES.
             let oa: LsaObjectAttributes = std::mem::zeroed();
             let mut pol: isize = 0;
             let st = LsaOpenPolicy(std::ptr::null(), &oa, 0x0010 | 0x0800, &mut pol);
             if st != 0 {
-                return Err(format!("LsaOpenPolicy a échoué (NTSTATUS {st:#x})"));
+                return Err(msg!("svc.nt", f = "LsaOpenPolicy", st = format!("{st:#x}")));
             }
             const RIGHT: &str = "SeServiceLogonRight";
             let right = wide(RIGHT);
@@ -382,15 +387,13 @@ mod win {
             let st = LsaAddAccountRights(pol, sid.as_ptr(), &ru, 1);
             LsaClose(pol);
             if st != 0 {
-                return Err(format!(
-                    "attribution du droit « ouvrir une session en tant que service » échouée (NTSTATUS {st:#x})"
-                ));
+                return Err(msg!("svc.right", st = format!("{st:#x}")));
             }
             Ok(())
         }
     }
 
-    pub fn install_raw(port: u16, lan: bool, account: &str, password: &str) -> Result<(), String> {
+    pub fn install_raw(port: u16, lan: bool, account: &str, password: &str) -> Result<(), Msg> {
         let src = std::env::current_exe().map_err(|e| e.to_string())?;
         let target = target_exe()?;
         let bin = format!(
@@ -401,7 +404,7 @@ mod win {
         unsafe {
             let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
             if scm == 0 {
-                return Err("OpenSCManager a échoué (lancer ASK en administrateur ?)".into());
+                return Err(msg!("svc.admin"));
             }
             let name = wide("ASK");
             // Service déjà présent ? On l'arrête d'abord pour libérer l'exe cible.
@@ -416,7 +419,7 @@ mod win {
                         CloseServiceHandle(existing);
                     }
                     CloseServiceHandle(scm);
-                    return Err(format!("copie de l'exe vers {} : {e}", target.display()));
+                    return Err(msg!("svc.copy", p = target.display(), e = e));
                 }
             }
             let binw = wide(&bin);
@@ -428,7 +431,7 @@ mod win {
                     std::ptr::null(), std::ptr::null(),
                 );
                 if ok == 0 {
-                    let e = format!("ChangeServiceConfig a échoué : {}", std::io::Error::last_os_error());
+                    let e = msg!("svc.call", f = "ChangeServiceConfig", e = std::io::Error::last_os_error());
                     CloseServiceHandle(existing);
                     CloseServiceHandle(scm);
                     return Err(e);
@@ -442,7 +445,7 @@ mod win {
                     std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(),
                 );
                 if s == 0 {
-                    let e = format!("CreateService a échoué : {}", std::io::Error::last_os_error());
+                    let e = msg!("svc.call", f = "CreateService", e = std::io::Error::last_os_error());
                     CloseServiceHandle(scm);
                     return Err(e);
                 }
@@ -469,18 +472,18 @@ mod win {
     }
 
     /// Redémarrage contrôlé après une mise à jour (voir [`super::restart_after_update`]).
-    pub fn restart_checked(check: &dyn Fn() -> bool, restore: &dyn Fn() -> bool) -> Result<(), String> {
+    pub fn restart_checked(check: &dyn Fn() -> bool, restore: &dyn Fn() -> bool) -> Result<(), Msg> {
         unsafe {
             let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
             if scm == 0 {
-                return Err(format!("OpenSCManager : {}", std::io::Error::last_os_error()));
+                return Err(msg!("svc.call", f = "OpenSCManager", e = std::io::Error::last_os_error()));
             }
             let name = wide("ASK");
             let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_ALL_ACCESS);
             if svc == 0 {
                 let e = std::io::Error::last_os_error();
                 CloseServiceHandle(scm);
-                return Err(format!("service « ASK » introuvable : {e}"));
+                return Err(msg!("svc.missing", e = e));
             }
             stop_and_wait(svc);
             let mut r = start_service(svc);
@@ -498,14 +501,14 @@ mod win {
                     }
                 }
                 if !up {
-                    r = Err("la nouvelle version ne répond pas dans les 30 s".into());
+                    r = Err(msg!("svc.no_answer"));
                 }
             }
             if let Err(e) = r {
                 stop_and_wait(svc);
                 let restored = restore();
                 let _ = start_service(svc);
-                r = Err(format!("{e} ; ancienne version {}", if restored { "remise en place" } else { "NON remise en place" }));
+                r = Err(if restored { msg!("svc.restored", e = e) } else { msg!("svc.not_restored", e = e) });
             }
             CloseServiceHandle(svc);
             CloseServiceHandle(scm);
@@ -513,49 +516,48 @@ mod win {
         }
     }
 
-    /// État du service ASK : libellé lisible (« non installé », « en cours… »).
-    pub fn status() -> String {
+    /// État du service ASK (code, voir [`super::Status`]).
+    pub fn status() -> &'static str {
         unsafe {
             let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
             if scm == 0 {
-                return "indéterminé".into();
+                return "unknown";
             }
             let name = wide("ASK");
             let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_QUERY_STATUS);
             if svc == 0 {
                 CloseServiceHandle(scm);
-                return "non installé".into();
+                return "missing";
             }
             let mut st: ServiceStatus = std::mem::zeroed();
             let ok = QueryServiceStatus(svc, &mut st);
             CloseServiceHandle(svc);
             CloseServiceHandle(scm);
             if ok == 0 {
-                return "indéterminé".into();
+                return "unknown";
             }
             match st.current_state {
-                SERVICE_RUNNING => "en cours d'exécution",
-                SERVICE_STOPPED => "arrêté",
-                SERVICE_START_PENDING => "démarrage…",
-                SERVICE_STOP_PENDING => "arrêt…",
-                _ => "autre état",
+                SERVICE_RUNNING => "running",
+                SERVICE_STOPPED => "stopped",
+                SERVICE_START_PENDING => "starting",
+                SERVICE_STOP_PENDING => "stopping",
+                _ => "other",
             }
-            .to_string()
         }
     }
 
-    pub fn uninstall_raw() -> Result<(), String> {
+    pub fn uninstall_raw() -> Result<(), Msg> {
         unsafe {
             let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS);
             if scm == 0 {
-                return Err("OpenSCManager a échoué (lancer en administrateur ?)".into());
+                return Err(msg!("svc.admin"));
             }
             let name = wide("ASK");
             let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_ALL_ACCESS);
             if svc == 0 {
                 let err = std::io::Error::last_os_error();
                 CloseServiceHandle(scm);
-                return Err(format!("service « ASK » introuvable : {err}"));
+                return Err(msg!("svc.missing", e = err));
             }
             let mut st: ServiceStatus = std::mem::zeroed();
             ControlService(svc, SERVICE_CONTROL_STOP, &mut st); // arrêt best-effort
@@ -563,7 +565,7 @@ mod win {
             CloseServiceHandle(svc);
             CloseServiceHandle(scm);
             if deleted == 0 {
-                return Err(format!("DeleteService a échoué : {}", std::io::Error::last_os_error()));
+                return Err(msg!("svc.call", f = "DeleteService", e = std::io::Error::last_os_error()));
             }
         }
         Ok(())

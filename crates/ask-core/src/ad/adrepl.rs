@@ -2,6 +2,7 @@
 //! Réplication AD : `repadmin /showrepl * /csv` agrégé par paire
 //! source → destination, + file `repadmin /queue *` (liens en cours).
 
+use crate::msg;
 use super::{contains_word, parse_csv_line};
 use crate::{Error, Result};
 use serde::Serialize;
@@ -38,7 +39,7 @@ pub struct Topology {
 pub fn collect() -> Result<Topology> {
     let csv = run_repadmin(&["/showrepl", "*", "/csv"])?;
     if csv.trim().is_empty() {
-        return Err(Error::failed("repadmin n'a rien renvoyé"));
+        return Err(Error::failed(msg!("ad.repadmin_empty")));
     }
     let queue = run_repadmin(&["/queue", "*"]).ok();
     parse(&csv, queue.as_deref())
@@ -49,14 +50,14 @@ fn run_repadmin(args: &[&str]) -> Result<String> {
     let o = crate::proc::run("repadmin", args, &[], std::time::Duration::from_secs(120))?;
     let text = crate::oem::decode(&o.stdout);
     if text.trim().is_empty() && !o.stderr.is_empty() {
-        return Err(Error::failed(format!("repadmin : {}", crate::oem::decode(&o.stderr).trim())));
+        return Err(Error::failed(msg!("ad.repadmin", e = crate::oem::decode(&o.stderr).trim())));
     }
     Ok(text)
 }
 
 #[cfg(not(windows))]
 fn run_repadmin(_args: &[&str]) -> Result<String> {
-    Err(Error::unsupported("la réplication AD se teste depuis un contrôleur de domaine Windows (repadmin absent ici) — essayer le mode démo"))
+    Err(Error::unsupported(msg!("ad.repadmin_only")))
 }
 
 /// Liens en cours d'après `repadmin /queue *`. Indépendant de la langue :
@@ -99,7 +100,7 @@ pub fn parse(csv: &str, queue: Option<&str>) -> Result<Topology> {
     let data: Vec<&Vec<String>> = rows.iter().filter(|r| is_marker(r, "Showrepl_INFO")).collect();
     let header_seen = rows.iter().any(|r| is_marker(r, "Showrepl_COLUMNS")) || rows.iter().any(|r| r.iter().any(|c| c.to_lowercase().contains("destination dsa")));
     if data.is_empty() && !header_seen {
-        return Err(Error::failed("format repadmin inattendu (en-tête introuvable)"));
+        return Err(Error::failed(msg!("ad.repadmin_format")));
     }
     let get = |row: &[String], i: usize| row.get(i).map(|s| s.trim().to_string()).unwrap_or_default();
     let mut links: BTreeMap<(String, String), Link> = BTreeMap::new();
@@ -168,16 +169,16 @@ pub fn demo() -> Topology {
         in_progress: ip,
     };
     Topology {
-        dcs: vec![dc("dc-01", "Site-Nord"), dc("dc-02", "Site-Nord"), dc("dc-03", "Site-Sud"), dc("dc-04", "Site-Sud")],
+        dcs: vec![dc("dc-01", "Site-A"), dc("dc-02", "Site-A"), dc("dc-03", "Site-B"), dc("dc-04", "Site-B")],
         links: vec![
-            l("dc-04", "dc-01", "Site-Sud", "Site-Nord", 12, "2026-12-19 23:41:00", "2026-12-20 14:31:40", "1722", false),
-            l("dc-02", "dc-03", "Site-Nord", "Site-Sud", 0, "2026-12-20 14:31:58", "", "0", true),
-            l("dc-01", "dc-02", "Site-Nord", "Site-Nord", 0, "2026-12-20 14:30:12", "", "0", false),
-            l("dc-02", "dc-01", "Site-Nord", "Site-Nord", 0, "2026-12-20 14:30:09", "", "0", false),
-            l("dc-03", "dc-04", "Site-Sud", "Site-Sud", 0, "2026-12-20 14:29:40", "", "0", false),
-            l("dc-01", "dc-04", "Site-Nord", "Site-Sud", 0, "2026-12-20 14:29:38", "", "0", false),
-            l("dc-04", "dc-03", "Site-Sud", "Site-Sud", 0, "2026-12-20 14:28:55", "", "0", false),
-            l("dc-03", "dc-02", "Site-Sud", "Site-Nord", 0, "2026-12-20 14:28:51", "", "0", false),
+            l("dc-04", "dc-01", "Site-B", "Site-A", 12, "2026-12-19 23:41:00", "2026-12-20 14:31:40", "1722", false),
+            l("dc-02", "dc-03", "Site-A", "Site-B", 0, "2026-12-20 14:31:58", "", "0", true),
+            l("dc-01", "dc-02", "Site-A", "Site-A", 0, "2026-12-20 14:30:12", "", "0", false),
+            l("dc-02", "dc-01", "Site-A", "Site-A", 0, "2026-12-20 14:30:09", "", "0", false),
+            l("dc-03", "dc-04", "Site-B", "Site-B", 0, "2026-12-20 14:29:40", "", "0", false),
+            l("dc-01", "dc-04", "Site-A", "Site-B", 0, "2026-12-20 14:29:38", "", "0", false),
+            l("dc-04", "dc-03", "Site-B", "Site-B", 0, "2026-12-20 14:28:55", "", "0", false),
+            l("dc-03", "dc-02", "Site-B", "Site-A", 0, "2026-12-20 14:28:51", "", "0", false),
         ],
     }
 }
@@ -222,6 +223,6 @@ mod tests {
     #[test]
     fn demo_serializes_camel_case() {
         let j = serde_json::to_string(&demo()).unwrap();
-        assert!(j.contains("\"fromSite\":\"Site-Nord\"") && j.contains("\"inProgress\":true"));
+        assert!(j.contains("\"fromSite\":\"Site-A\"") && j.contains("\"inProgress\":true"));
     }
 }

@@ -105,12 +105,13 @@ fn core_checks() -> Vec<String> {
 }
 
 /// Textes traduits mais non littéraux à l'appel de `t` : rôles des cibles ping, raccourcis de ports,
-/// états du service Windows (fournis par le cœur).
+/// actions de réparation, tests de la synthèse par email.
 const DYNAMIC: &[&str] = &[
     "PC", "Switch", "Routeur", "VPN", "MPLS", "Internet",
     "Web 80/443", "AD (DC)", "SSH 22", "RDP 3389", "SMB 445", "SNMP-TCP / WinRM",
     "Catalogue global", "Catalogue global (TLS)", "HTTP (autre)", "Kerberos (mdp)", "RPC (mappeur)", "SMTP (soumission)",
-    "en cours d'exécution", "arrêté", "démarrage…", "arrêt…", "autre état", "non installé", "indéterminé", "Windows uniquement",
+    "Forcer la réplication", "Recalculer la topologie", "File d'attente", "État détaillé", "Diagnostic de réplication", "Réenregistrer le DNS du DC", "Action",
+    "État de réplication", "Objets / DNS / DHCP non synchronisés", "Sonde de boucle",
 ];
 
 pub fn ui_keys() -> BTreeSet<String> {
@@ -148,4 +149,63 @@ fn controles_du_diagnostic_lus() {
     let c = core_checks();
     assert_eq!(c.len(), 20, "10 contrôles × (libellé, conseil) : {c:?}");
     assert!(c.contains(&"DNS des contrôleurs de domaine".to_string()));
+}
+
+/// Réponse du serveur telle que l'interface l'affiche.
+fn received(v: &impl serde::Serialize) -> String {
+    let mut v = ask_msg::wire(serde_json::to_value(v).unwrap());
+    ask_ui::i18n::localize(&mut v);
+    v.to_string()
+}
+
+/// Résultats lus sur de vrais équipements (Santé des ports, diagnostic AD, équipements injoignables).
+#[test]
+fn resultats_reels_en_anglais() {
+    use ask_core::{ad::diag, netdiag};
+    ask_ui::i18n::set_lang(ask_ui::i18n::Lang::En);
+    let port = received(&netdiag::bad_port("Gi1/0/4", 12, true, 10_000_000).unwrap());
+    assert!(!ask_msg::french(&port) && port.contains("12 errors/CRC"), "{port}");
+    // Chaque code que les contrôles PowerShell envoient, avec ses valeurs.
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../ask-core/src/ad/diag.rs")).unwrap();
+    let codes: Vec<&String> = ask_msg::catalog().keys().filter(|k| k.starts_with("diag.") && src.contains(k.as_str())).collect();
+    assert!(codes.len() > 30, "{}", codes.len());
+    for c in codes {
+        let r = diag::build(&diag::parse(&format!("dns\terror\tdc1\t{c}\tn=3\te=timeout\tip=192.0.2.1\n")));
+        let items = received(&r.checks.iter().find(|c| c.id == "dns").unwrap().items);
+        assert!(!items.contains(c.as_str()) && !ask_msg::french(&items), "{c} : {items}");
+    }
+    let ip = [std::net::Ipv4Addr::LOCALHOST];
+    for v in [received(&netdiag::port_health(&ip, "public")), received(&netdiag::stp_info(&ip, "public"))] {
+        assert!(!ask_msg::french(&v), "{v}");
+    }
+}
+
+/// Boutons « Example » : aucun texte français dans l'interface anglaise, pour chaque outil.
+#[test]
+fn exemples_en_anglais() {
+    use ask_core::ad::{addiff, adrepl, diag};
+    use ask_core::{discover, netmap};
+    use ask_ui::{i18n, sample};
+
+    i18n::set_lang(i18n::Lang::En);
+    // Exemples de l'interface, déjà traduits.
+    let mut shown: Vec<String> = vec![
+        format!("{:?}", sample::PING.map(|p| (p.0, p.1))),
+        format!("{:?}", sample::trace_hops()),
+        format!("{:?}", sample::dns()),
+        format!("{:?}", sample::snmp_loop()),
+        format!("{:?}", sample::dhcp()),
+        format!("{:?}", sample::findport(true)),
+        format!("{:?}", sample::health()),
+        format!("{:?}", sample::stp()),
+        format!("{:?}", sample::snmp_hosts()),
+        format!("{:?}", sample::share_adapters()),
+    ];
+    shown.extend(sample::deploy_log());
+    // Exemples du serveur, lus comme toute réponse.
+    shown.extend(diag::demo().checks.iter().map(|c| received(&c.items)));
+    shown.extend([received(&netmap::demo()), received(&addiff::demo("all").unwrap()), received(&adrepl::demo()), received(&discover::demo())]);
+
+    let left: Vec<&String> = shown.iter().filter(|s| ask_msg::french(s)).collect();
+    assert!(left.is_empty(), "exemples en français dans l'interface anglaise : {left:#?}");
 }

@@ -190,7 +190,7 @@ pub fn view() -> impl IntoView {
                 state::task_end("deploy");
                 let ok = result.get_untracked().map(|r| r.0).unwrap_or(false);
                 let out = lines.with_untracked(|l| l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join("\n"));
-                state::journal("Déploiement Ansible", &tgt, state::now_ms() - t0, if ok { "ok" } else { "ko" }, if ok { if check { "simulation terminée" } else { "terminé" } } else { "échec ou arrêt" }, &out);
+                state::journal("Déploiement Ansible", &tgt, state::now_ms() - t0, if ok { "ok" } else { "ko" }, &if ok { if check { t("simulation terminée") } else { t("terminé") } } else { t("échec ou arrêt") }, &out);
             }
             _ => {}
         });
@@ -201,7 +201,7 @@ pub fn view() -> impl IntoView {
         demo.set(true);
         err.set(None);
         let mut l: Vec<Line> = vec![("meta", "▶ ansible-playbook deploy/deploy_proxmox.yml --check -e vm_name=srv-test-01 …".into()), ("", " ".into())];
-        l.extend(sample::DEPLOY_LOG.iter().map(|s| (if s.starts_with("changed:") { "warn" } else { line_class(s) }, s.to_string())));
+        l.extend(sample::deploy_log().into_iter().map(|s| (if s.starts_with("changed:") { "warn" } else { line_class(&s) }, s)));
         l.push(("meta", t("✓ terminé (simulation : rien n'a été modifié)")));
         lines.set(l);
         result.set(Some((true, "0".into())));

@@ -3,6 +3,7 @@
 //! (CC-BY 4.0) : `dbip-asn-lite.csv` et `dbip-city-lite.csv` (ou
 //! `dbip-country-lite.csv`). Plages triées + recherche dichotomique.
 
+use crate::msg;
 use crate::download;
 use crate::Result;
 use serde::Serialize;
@@ -122,7 +123,7 @@ pub fn db_age_days() -> Option<u64> {
 
 /// Télécharge les CSV DB-IP Lite du mois (ASN + ville), repli sur le mois
 /// précédent (publication quelques jours après le 1er), puis recharge.
-pub fn update() -> Result<String> {
+pub fn update() -> Result<crate::Msg> {
     let dir = download::target_dir();
     for n in ["asn", "city"] {
         let dest = dir.join(format!("dbip-{n}-lite.csv"));
@@ -144,7 +145,7 @@ pub fn update() -> Result<String> {
     }
     reload();
     let s = status();
-    Ok(format!("Base mise à jour : {} plages ASN, {} plages géo (DB-IP Lite, CC-BY 4.0).", s.asn, s.loc))
+    Ok(msg!("geoip.updated", asn = s.asn, loc = s.loc))
 }
 
 #[cfg(test)]

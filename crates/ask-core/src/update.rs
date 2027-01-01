@@ -19,6 +19,7 @@
 //! La logique sans réseau (versions SemVer, lecture de la release, choix du fichier, SHA256SUMS, consentement,
 //! remplacement des fichiers et retour arrière) est testée ici.
 
+use crate::{msg, Msg};
 use crate::config::{self, Config};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -469,11 +470,11 @@ pub fn sha256_hex(data: &[u8]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdError {
     pub code: &'static str,
-    pub detail: String,
+    pub detail: Msg,
 }
 
 impl UpdError {
-    pub fn new(code: &'static str, detail: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, detail: impl Into<Msg>) -> Self {
         UpdError { code, detail: detail.into() }
     }
 }
@@ -549,7 +550,7 @@ pub fn stage(exe: &Path, data: &[u8]) -> Result<PathBuf, UpdError> {
 pub fn swap(exe: &Path) -> Result<(), UpdError> {
     let (old, nw) = (old_path(exe), new_path(exe));
     if !nw.exists() {
-        return Err(UpdError::new("swap", format!("{} absent", nw.display())));
+        return Err(UpdError::new("swap", msg!("upd.missing", p = nw.display())));
     }
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| UpdError::new("swap", format!("{} → {} : {e}", exe.display(), old.display())))?;
@@ -564,7 +565,7 @@ pub fn swap(exe: &Path) -> Result<(), UpdError> {
 pub fn rollback(exe: &Path) -> Result<(), UpdError> {
     let (old, nw) = (old_path(exe), new_path(exe));
     if !old.exists() {
-        return Err(UpdError::new("rollback", format!("{} absent", old.display())));
+        return Err(UpdError::new("rollback", msg!("upd.missing", p = old.display())));
     }
     let mut last = None;
     // quelques essais : un exécutable que l'on vient d'arrêter reste parfois verrouillé un instant (Windows)
@@ -579,10 +580,10 @@ pub fn rollback(exe: &Path) -> Result<(), UpdError> {
                     let _ = std::fs::remove_file(&nw);
                     return Ok(());
                 }
-                Err(e) => last = Some(e.to_string()),
+                Err(e) => last = Some(Msg::raw(e.to_string())),
             }
         } else {
-            last = Some(format!("{} verrouillé", exe.display()));
+            last = Some(msg!("upd.locked", p = exe.display()));
         }
     }
     Err(UpdError::new("rollback", last.unwrap_or_default()))
@@ -628,7 +629,7 @@ fn get(url: &str, accept: &str, limit: u64, progress: Option<&AtomicU64>) -> Res
     let mut url = url.to_string();
     for _ in 0..6 {
         if allowed_host(&url).is_none() {
-            return Err(UpdError::new("download", format!("adresse refusée : {url}")));
+            return Err(UpdError::new("download", msg!("upd.refused", u = &url)));
         }
         let resp = agent.get(&url).header("Accept", accept).call().map_err(|e| UpdError::new("network", format!("{url} : {e}")))?;
         let st = resp.status().as_u16();
@@ -660,7 +661,7 @@ fn get(url: &str, accept: &str, limit: u64, progress: Option<&AtomicU64>) -> Res
         }
         return Ok(out);
     }
-    Err(UpdError::new("network", "trop de redirections"))
+    Err(UpdError::new("network", msg!("upd.redirects")))
 }
 
 /// Dernière release de `repo`.
@@ -676,7 +677,7 @@ pub fn fetch_latest(repo: &str) -> Result<Release, UpdError> {
         }
     })?;
     let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| UpdError::new("bad-reply", e.to_string()))?;
-    parse_release(&v, repo).ok_or_else(|| UpdError::new("bad-reply", "release illisible"))
+    parse_release(&v, repo).ok_or_else(|| UpdError::new("bad-reply", msg!("upd.bad_release")))
 }
 
 /// Télécharge `file` et `SHA256SUMS`, et contrôle le fichier (empreinte, type) avant de le rendre.
@@ -817,7 +818,7 @@ pub struct Outcome {
     pub ok: bool,
     pub from: String,
     pub to: String,
-    pub detail: String,
+    pub detail: Msg,
     pub at: i64,
 }
 
@@ -826,8 +827,8 @@ fn outcome_path() -> PathBuf {
 }
 
 pub fn write_outcome(o: &Outcome) {
-    if let Ok(s) = serde_json::to_string(o) {
-        let _ = std::fs::write(outcome_path(), s);
+    if let Ok(v) = serde_json::to_value(o) {
+        let _ = std::fs::write(outcome_path(), ask_msg::wire(v).to_string());
     }
 }
 
@@ -849,7 +850,7 @@ pub fn apply_outcome(o: &Outcome, now: i64) {
 /// Au démarrage : lit puis supprime le compte rendu de la dernière mise à jour.
 pub fn load_outcome() {
     let p = outcome_path();
-    if let Some(o) = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str::<Outcome>(&s).ok()) {
+    if let Some(o) = std::fs::read_to_string(&p).ok().and_then(|s| ask_msg::read::<Outcome>(&s)) {
         apply_outcome(&o, crate::journal::now_unix());
     }
     let _ = std::fs::remove_file(p);
@@ -1190,9 +1191,9 @@ mod tests {
     #[test]
     fn compte_rendu_au_demarrage() {
         let now = 1_800_000_000;
-        apply_outcome(&Outcome { ok: true, from: "1.9.0".into(), to: crate::VERSION.into(), detail: String::new(), at: now - 2000 }, now);
+        apply_outcome(&Outcome { ok: true, from: "1.9.0".into(), to: crate::VERSION.into(), detail: Msg::default(), at: now - 2000 }, now);
         assert_eq!(with(|s| s.updated_from.clone()), None, "trop ancien");
-        apply_outcome(&Outcome { ok: true, from: "1.9.0".into(), to: crate::VERSION.into(), detail: String::new(), at: now - 5 }, now);
+        apply_outcome(&Outcome { ok: true, from: "1.9.0".into(), to: crate::VERSION.into(), detail: Msg::default(), at: now - 5 }, now);
         assert_eq!(with(|s| s.updated_from.clone()).as_deref(), Some("1.9.0"));
         apply_outcome(&Outcome { ok: false, from: crate::VERSION.into(), to: "9.9.9".into(), detail: "pas de réponse".into(), at: now }, now);
         assert_eq!(with(|s| s.error.clone()).unwrap().code, "start-failed");

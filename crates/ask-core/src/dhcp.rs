@@ -7,6 +7,7 @@
 //! Le port 67 est privilégié : droits administrateur / root (ou
 //! CAP_NET_BIND_SERVICE) requis.
 
+use crate::msg;
 use crate::{Error, Result};
 use serde::Serialize;
 use std::net::{Ipv4Addr, UdpSocket};
@@ -29,7 +30,7 @@ pub struct ScanResult {
 
 pub fn scan(seconds: u64) -> Result<ScanResult> {
     let sock = UdpSocket::bind(("0.0.0.0", 67u16)).map_err(|e| {
-        Error::failed(format!("liaison du port 67 impossible ({e}) — lancer ASK en administrateur (port DHCP privilégié)"))
+        Error::failed(msg!("dhcp.bind", e = e))
     })?;
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(300)))?;

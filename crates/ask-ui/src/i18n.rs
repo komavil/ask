@@ -66,6 +66,11 @@ pub fn translate_in(l: Lang, fr: &str) -> String {
     }
 }
 
+/// Textes du moteur d'une réponse, dans la langue de l'interface.
+pub fn localize(v: &mut serde_json::Value) {
+    ask_msg::localize(v, if lang() == Lang::En { ask_msg::Lang::En } else { ask_msg::Lang::Fr });
+}
+
 /// Texte dans la langue de l'interface.
 pub fn t(fr: &str) -> String {
     translate_in(lang(), fr)

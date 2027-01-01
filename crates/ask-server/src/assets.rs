@@ -3,6 +3,7 @@
 //! et pages de secours : liste des routes quand l'interface est absente,
 //! formulaire de connexion (sans JavaScript : compatible CSP stricte).
 
+use ask_core::{msg, Lang, Msg};
 use crate::routes::{RouteDoc, ROUTES};
 
 include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
@@ -69,14 +70,20 @@ pub fn route_list_page() -> String {
     )
 }
 
-/// Formulaire de connexion (POST classique, aucun script).
-pub fn login_page(failed: bool) -> String {
+/// Formulaire de connexion (POST classique, aucun script), dans la langue du navigateur.
+pub fn login_page(failed: bool, l: Lang) -> String {
+    let t = |m: Msg| esc(&m.text(l));
     format!(
-        "<!DOCTYPE html><html lang='fr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>\
-         <title>ASK — connexion</title><style>{STYLE}</style></head><body><form class='card' method='post' action='/api/login'>\
-         <h1>ASK — Admin Survival Kit</h1><p>Cet outil exécute des commandes sur le réseau : jeton d'accès requis.</p>\
-         <input name='token' type='password' autocomplete='current-password' placeholder=\"Jeton d'accès\" autofocus required>\
-         <button type='submit'>Se connecter</button>{}</form></body></html>",
-        if failed { "<div class='err'>Jeton invalide.</div>" } else { "" }
+        "<!DOCTYPE html><html lang='{lang}'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>\
+         <title>ASK — {title}</title><style>{STYLE}</style></head><body><form class='card' method='post' action='/api/login'>\
+         <h1>ASK — Admin Survival Kit</h1><p>{intro}</p>\
+         <input name='token' type='password' autocomplete='current-password' placeholder='{token}' autofocus required>\
+         <button type='submit'>{go}</button>{err}</form></body></html>",
+        lang = if l == Lang::En { "en" } else { "fr" },
+        title = t(msg!("login.title")),
+        intro = t(msg!("login.intro")),
+        token = t(msg!("login.token")),
+        go = t(msg!("login.go")),
+        err = if failed { format!("<div class='err'>{}</div>", t(msg!("login.bad"))) } else { String::new() }
     )
 }

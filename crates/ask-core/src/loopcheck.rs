@@ -5,6 +5,7 @@
 //! - ping en doublons : un même seq ICMP reçu plusieurs fois ;
 //! - localisation SNMP : changements STP, broadcast/multicast par port, MAC flapping.
 
+use crate::{msg, Msg};
 use crate::netdiag::{ifnames, par_map, scalar_i64, sysname, walk_fdb, walk_map_i64, BASEPORT_IF};
 use crate::snmp::{self, Val};
 use crate::{Error, Result};
@@ -48,7 +49,7 @@ pub const DEFAULT_PORT: u16 = 50137;
 
 pub fn run(port: u16, seconds: u64) -> Result<BroadcastResult> {
     let seconds = seconds.clamp(2, 60);
-    let sock = UdpSocket::bind(("0.0.0.0", port)).map_err(|e| Error::failed(format!("liaison du port {port} impossible : {e}")))?;
+    let sock = UdpSocket::bind(("0.0.0.0", port)).map_err(|e| Error::failed(msg!("loop.bind", port = port, e = e)))?;
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     let rs = sock.try_clone()?;
@@ -172,7 +173,7 @@ pub struct SwitchLoop {
     pub ip: String,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<Msg>,
     pub name: String,
     pub stp_topo: Option<i64>,
     pub stp_since_s: Option<i64>,

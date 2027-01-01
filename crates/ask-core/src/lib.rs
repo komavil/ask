@@ -43,6 +43,7 @@ pub mod validate;
 #[cfg(windows)]
 pub mod win;
 
+pub use ask_msg::{dec, msg, Lang, Msg};
 pub use error::{Error, ErrorKind, Result};
 
 /// Version du produit (workspace).

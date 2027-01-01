@@ -3,6 +3,7 @@
 //! d'une LISTE BLANCHE fixe (arguments séparés, aucun shell) et diffuse la
 //! sortie ligne par ligne (CP1252 décodé).
 
+use crate::msg;
 use crate::stream::Sink;
 use crate::{validate, Error, Result};
 use serde_json::json;
@@ -29,7 +30,7 @@ pub fn command(action: &str, dc: &str) -> Result<(&'static str, Vec<String>)> {
         "showrepl" => ("repadmin", vec!["/showrepl".into(), d]),
         "dcdiag" => ("dcdiag", vec![format!("/s:{d}"), "/test:replications".into()]),
         "regdns" => ("nltest", vec![format!("/server:{d}"), "/dsregdns".into()]),
-        _ => return Err(Error::invalid("action de réparation inconnue")),
+        _ => return Err(Error::invalid(msg!("ad.action_unknown"))),
     })
 }
 
@@ -43,7 +44,7 @@ pub fn run(action: &str, dc: &str, sink: &mut dyn Sink) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = (prog, args);
-        Err(Error::unsupported("réparation AD : commande disponible sur un contrôleur de domaine Windows ou avec les outils RSAT"))
+        Err(Error::unsupported(msg!("ad.fix_unsupported")))
     }
     #[cfg(windows)]
     {

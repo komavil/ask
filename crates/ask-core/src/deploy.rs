@@ -7,6 +7,7 @@
 //! aucune réinterprétation `clé=valeur` d'Ansible (espaces, `=`, `@fichier`).
 //! Chaque champ est validé (OS en liste blanche = fichiers `vars/os/*.yml`).
 
+use crate::{msg, Msg};
 use crate::stream::Sink;
 use crate::{validate, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -58,7 +59,7 @@ pub struct Hv {
 pub struct List {
     pub found: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<Msg>,
     pub dir: String,
     pub ansible: bool,
     pub hypervisors: Vec<Hv>,
@@ -83,7 +84,7 @@ pub fn os_list(dir: &Path) -> Vec<String> {
 pub fn list() -> List {
     let hypervisors = HYPERVISORS.iter().map(|(key, label)| Hv { key, label }).collect();
     match deploy_dir() {
-        None => List { found: false, error: Some("dossier deploy/ introuvable (le placer à côté de ask ou définir ASK_DEPLOY_DIR)".into()), dir: String::new(), ansible: false, hypervisors, os: vec![] },
+        None => List { found: false, error: Some(msg!("deploy.no_dir_hint")), dir: String::new(), ansible: false, hypervisors, os: vec![] },
         Some(d) => List {
             found: true,
             error: None,
@@ -126,20 +127,21 @@ pub struct Request {
     pub check: bool,
 }
 
-fn name(label: &str, s: &str) -> Result<String> {
+fn name(label: impl Into<Msg>, s: &str) -> Result<String> {
     let s = s.trim();
     if s.is_empty() || s.len() > 63 || s.starts_with('-') || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
-        return Err(Error::invalid(format!("{label} invalide (lettres, chiffres, - _ . ; 63 car. max)")));
+        return Err(Error::invalid(msg!("deploy.name_bad", label = label.into())));
     }
     Ok(s.to_string())
 }
 
-fn num(label: &str, s: &str, default: u64, min: u64, max: u64) -> Result<u64> {
+fn num(label: impl Into<Msg>, s: &str, default: u64, min: u64, max: u64) -> Result<u64> {
     let s = s.trim();
     if s.is_empty() {
         return Ok(default);
     }
-    let v: u64 = s.parse().map_err(|_| Error::invalid(format!("{label} : nombre attendu")))?;
+    let label = label.into();
+    let v: u64 = s.parse().map_err(|_| Error::invalid(msg!("deploy.number", label = &label)))?;
     validate::bounded(label, v, min, max)
 }
 
@@ -166,7 +168,7 @@ fn opt_bool(m: &mut Map<String, Value>, k: &str, s: &str) -> Result<()> {
         "false" | "0" | "no" | "off" => {
             m.insert(k.into(), false.into());
         }
-        _ => return Err(Error::invalid(format!("{k} : booléen attendu"))),
+        _ => return Err(Error::invalid(msg!("deploy.bool", k = k))),
     }
     Ok(())
 }
@@ -185,23 +187,23 @@ pub fn build_args(r: &Request, known_os: &[String]) -> Result<Vec<String>> {
         "esxi" | "vcenter" | "proxmox" | "hyperv" => {
             let os = r.os.trim();
             if os.is_empty() {
-                return Err(Error::invalid("OS requis"));
+                return Err(Error::invalid(msg!("deploy.os_required")));
             }
             if !known_os.iter().any(|o| o == os) {
-                return Err(Error::invalid("OS inconnu (absent de deploy/vars/os/)"));
+                return Err(Error::invalid(msg!("deploy.os_unknown")));
             }
             v.insert("os".into(), os.into());
-            v.insert("vm_name".into(), name("nom de la VM", &r.vm_name)?.into());
+            v.insert("vm_name".into(), name(msg!("deploy.f_vm"), &r.vm_name)?.into());
             v.insert("vm_cpu".into(), num("vm_cpu", &r.vm_cpu, 2, 1, 256)?.into());
             v.insert("vm_ram_mb".into(), num("vm_ram_mb", &r.vm_ram_mb, 4096, 256, 4 * 1024 * 1024)?.into());
             let mode = if r.vm_ip_mode.trim().is_empty() { "dhcp" } else { r.vm_ip_mode.trim() };
             if !matches!(mode, "dhcp" | "static") {
-                return Err(Error::invalid("vm_ip_mode : dhcp ou static"));
+                return Err(Error::invalid(msg!("deploy.ip_mode")));
             }
             v.insert("vm_ip_mode".into(), mode.into());
             opt_ip(&mut v, "vm_ip_address", &r.vm_ip_address)?;
             if mode == "static" && !v.contains_key("vm_ip_address") {
-                return Err(Error::invalid("mode static : vm_ip_address requise"));
+                return Err(Error::invalid(msg!("deploy.ip_required")));
             }
             opt_num(&mut v, "vm_ip_prefix", &r.vm_ip_prefix, 1, 32)?;
             opt_ip(&mut v, "vm_gateway", &r.vm_gateway)?;
@@ -223,8 +225,8 @@ pub fn build_args(r: &Request, known_os: &[String]) -> Result<Vec<String>> {
         }
         "nested-esxi" | "nested-pve" | "nested-hyperv" => {
             v.insert("hypervisor".into(), r.hv["nested-".len()..].into());
-            v.insert("nested_name".into(), name("nom de l'hyperviseur", &r.nested_name)?.into());
-            v.insert("nested_ip".into(), validate::ipv4("IP de l'hyperviseur", &r.nested_ip)?.to_string().into());
+            v.insert("nested_name".into(), name(msg!("deploy.f_hv"), &r.nested_name)?.into());
+            v.insert("nested_ip".into(), validate::ipv4(msg!("deploy.f_hv_ip"), &r.nested_ip)?.to_string().into());
             opt_secret(&mut v, "nested_root_password", &r.nested_root_password)?;
             opt_num(&mut v, "nested_cpu", &r.nested_cpu, 1, 256)?;
             opt_num(&mut v, "nested_ram_mb", &r.nested_ram_mb, 1024, 4 * 1024 * 1024)?;
@@ -233,7 +235,7 @@ pub fn build_args(r: &Request, known_os: &[String]) -> Result<Vec<String>> {
         }
         "cluster-pve" | "cluster-hyperv" => {
             v.insert("hypervisor".into(), r.hv["cluster-".len()..].into());
-            v.insert("cluster_name".into(), name("nom du cluster", &r.cluster_name)?.into());
+            v.insert("cluster_name".into(), name(msg!("deploy.f_cluster"), &r.cluster_name)?.into());
             opt_secret(&mut v, "nested_root_password", &r.nested_root_password)?;
             opt_ip(&mut v, "cluster_ip", &r.cluster_ip)?;
             let nodes: Vec<Value> = r
@@ -241,17 +243,17 @@ pub fn build_args(r: &Request, known_os: &[String]) -> Result<Vec<String>> {
                 .split([';', '\n'])
                 .filter(|l| !l.trim().is_empty())
                 .map(|l| {
-                    let (n, i) = l.split_once(',').ok_or_else(|| Error::invalid("nœud : « nom,ip » attendu"))?;
-                    Ok(json!({ "name": name("nom de nœud", n)?, "ip": validate::ipv4("IP de nœud", i)?.to_string() }))
+                    let (n, i) = l.split_once(',').ok_or_else(|| Error::invalid(msg!("deploy.node_format")))?;
+                    Ok(json!({ "name": name(msg!("deploy.f_node"), n)?, "ip": validate::ipv4(msg!("deploy.f_node_ip"), i)?.to_string() }))
                 })
                 .collect::<Result<_>>()?;
             if nodes.len() < 2 || nodes.len() > 32 {
-                return Err(Error::invalid("2 à 32 nœuds requis (nom,ip par ligne)"));
+                return Err(Error::invalid(msg!("deploy.nodes")));
             }
             v.insert("cluster_nodes".into(), Value::Array(nodes));
             "deploy_nested_cluster.yml".into()
         }
-        _ => return Err(Error::invalid("hyperviseur inconnu")),
+        _ => return Err(Error::invalid(msg!("deploy.hv_unknown"))),
     };
     let mut args = vec![playbook, "-e".into(), Value::Object(v).to_string()];
     if r.check {
@@ -263,7 +265,7 @@ pub fn build_args(r: &Request, known_os: &[String]) -> Result<Vec<String>> {
 /// Lance le déploiement et diffuse : `start {cmd}`, `line {text}`, `done {code}`.
 /// Le mot de passe n'apparaît pas dans la commande affichée.
 pub fn run(r: &Request, sink: &mut dyn Sink) -> Result<()> {
-    let dir = deploy_dir().ok_or_else(|| Error::not_found("dossier deploy/ introuvable"))?;
+    let dir = deploy_dir().ok_or_else(|| Error::not_found(msg!("deploy.no_dir")))?;
     let args = build_args(r, &os_list(&dir))?;
     let shown = format!("ansible-playbook {} -e '<{} variables>'{}", args[0], args[2].matches("\":").count(), if r.check { " --check" } else { "" });
     if !sink.emit("start", json!({ "cmd": shown, "dir": dir.display().to_string() })) {

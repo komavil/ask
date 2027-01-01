@@ -11,6 +11,7 @@ description = "ASK core: network diagnostics and Active Directory tooling (no HT
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+ask-msg = { path = "../ask-msg" }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 sha2 = "0.10"

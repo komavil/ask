@@ -41,7 +41,7 @@ fn s(v: &Value, k: &str) -> String {
     match &v[k] {
         Value::String(x) => x.clone(),
         Value::Null => String::new(),
-        x => x.to_string(),
+        x => serde_json::from_value::<ask_core::Msg>(x.clone()).map_or_else(|_| x.to_string(), |m| m.to_string()),
     }
 }
 

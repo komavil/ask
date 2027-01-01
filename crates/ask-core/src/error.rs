@@ -2,6 +2,7 @@
 //! Erreur métier unique. Le `kind` permet au serveur de choisir le code HTTP
 //! sans analyser le texte du message.
 
+use crate::{msg, Msg};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,29 +24,29 @@ pub enum ErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
-    pub message: String,
+    pub message: Msg,
 }
 
 impl Error {
-    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: ErrorKind, message: impl Into<Msg>) -> Self {
         Error { kind, message: message.into() }
     }
-    pub fn invalid(m: impl Into<String>) -> Self {
+    pub fn invalid(m: impl Into<Msg>) -> Self {
         Self::new(ErrorKind::Invalid, m)
     }
-    pub fn forbidden(m: impl Into<String>) -> Self {
+    pub fn forbidden(m: impl Into<Msg>) -> Self {
         Self::new(ErrorKind::Forbidden, m)
     }
-    pub fn unsupported(m: impl Into<String>) -> Self {
+    pub fn unsupported(m: impl Into<Msg>) -> Self {
         Self::new(ErrorKind::Unsupported, m)
     }
-    pub fn not_found(m: impl Into<String>) -> Self {
+    pub fn not_found(m: impl Into<Msg>) -> Self {
         Self::new(ErrorKind::NotFound, m)
     }
-    pub fn timeout(m: impl Into<String>) -> Self {
+    pub fn timeout(m: impl Into<Msg>) -> Self {
         Self::new(ErrorKind::Timeout, m)
     }
-    pub fn failed(m: impl Into<String>) -> Self {
+    pub fn failed(m: impl Into<Msg>) -> Self {
         Self::new(ErrorKind::Failed, m)
     }
     /// Code court, stable, pour les clients de l'API.
@@ -63,11 +64,18 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        self.message.fmt(f)
     }
 }
 
 impl std::error::Error for Error {}
+
+/// Erreur citée dans un autre message : elle garde son code, donc sa langue.
+impl ask_msg::Arg for Error {
+    fn arg(self) -> serde_json::Value {
+        self.message.arg()
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
@@ -76,13 +84,17 @@ impl From<std::io::Error> for Error {
             std::io::ErrorKind::NotFound => ErrorKind::NotFound,
             _ => ErrorKind::Failed,
         };
-        Error::new(kind, e.to_string())
+        // erreur d'ASK transportée par `io::Error::other` : son message garde son code
+        match e.get_ref().and_then(|x| x.downcast_ref::<Error>()) {
+            Some(x) => Error::new(kind, x.message.clone()),
+            None => Error::new(kind, e.to_string()),
+        }
     }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Message uniforme des fonctions réservées à Windows.
-pub fn windows_only(what: &str) -> Error {
-    Error::unsupported(format!("{what} : disponible uniquement sous Windows"))
+pub fn windows_only(what: impl Into<Msg>) -> Error {
+    Error::unsupported(msg!("common.windows_only", what = what.into()))
 }

@@ -27,6 +27,7 @@ docker run -d -p 8137:8137 -e ASK_TOKEN=change-me -v ask-data:/data ask
 
 ## Workspace
 
+- `crates/ask-msg` — every text of the engine, French and English (`messages.json`); shared by the three other crates.
 - `crates/ask-core` — all the logic (network, SNMP/BER, LLDP/CDP, DHCP, AD, reports, mail…), no HTTP.
 - `crates/ask-server` — the `ask` binary: CLI, HTTP server (axum/hyper), authentication, SSE, embedded UI.
 - `crates/ask-ui` — the web interface (Leptos CSR → WebAssembly): screens, API client (fetch, `EventSource`,

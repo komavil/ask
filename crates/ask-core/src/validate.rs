@@ -4,6 +4,7 @@
 //! `ErrorKind::Invalid` avec un message lisible ; rien n'est « nettoyé »
 //! silencieusement.
 
+use crate::{msg, Msg};
 use crate::{net, netpolicy, Error, Result};
 use std::net::Ipv4Addr;
 
@@ -21,14 +22,14 @@ fn no_ctrl(s: &str) -> bool {
 pub fn host(s: &str) -> Result<String> {
     let s = s.trim().trim_start_matches('[').trim_end_matches(']');
     if s.is_empty() {
-        return Err(Error::invalid("indiquer un hôte"));
+        return Err(Error::invalid(msg!("val.host_empty")));
     }
     if s.len() > 253
         || s.starts_with('-')
         || s.starts_with('.')
         || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
     {
-        return Err(Error::invalid(format!("hôte invalide : « {} »", truncate(s, 64))));
+        return Err(Error::invalid(msg!("val.host", h = truncate(s, 64))));
     }
     Ok(s.to_string())
 }
@@ -42,7 +43,7 @@ pub fn target(s: &str) -> Result<Ipv4Addr> {
 pub fn port(p: u32) -> Result<u16> {
     match u16::try_from(p) {
         Ok(v) if v > 0 => Ok(v),
-        _ => Err(Error::invalid("port invalide (1-65535)")),
+        _ => Err(Error::invalid(msg!("val.port"))),
     }
 }
 
@@ -58,14 +59,14 @@ pub fn port_list(s: &str) -> Result<Vec<u16>> {
             Some((a, b)) => (a.trim(), b.trim()),
             None => (item, item),
         };
-        let pa = a.parse::<u32>().map_err(|_| Error::invalid(format!("« {} » n'est pas un port valide (1 à 65535)", truncate(item, 32))))?;
-        let pb = b.parse::<u32>().map_err(|_| Error::invalid(format!("« {} » n'est pas un port valide (1 à 65535)", truncate(item, 32))))?;
-        let (pa, pb) = (port(pa).map_err(|_| Error::invalid(format!("« {pa} » n'est pas un port valide (1 à 65535)")))?, port(pb).map_err(|_| Error::invalid(format!("« {pb} » n'est pas un port valide (1 à 65535)")))?);
+        let pa = a.parse::<u32>().map_err(|_| Error::invalid(msg!("val.port_item", p = truncate(item, 32))))?;
+        let pb = b.parse::<u32>().map_err(|_| Error::invalid(msg!("val.port_item", p = truncate(item, 32))))?;
+        let (pa, pb) = (port(pa).map_err(|_| Error::invalid(msg!("val.port_item", p = pa)))?, port(pb).map_err(|_| Error::invalid(msg!("val.port_item", p = pb)))?);
         if pb < pa {
-            return Err(Error::invalid(format!("plage inversée : « {} »", truncate(item, 32))));
+            return Err(Error::invalid(msg!("val.range_inverted_item", p = truncate(item, 32))));
         }
         if usize::from(pb - pa) >= MAX_PORTS {
-            return Err(Error::invalid(format!("{MAX_PORTS} ports au plus")));
+            return Err(Error::invalid(msg!("val.ports_max", max = MAX_PORTS)));
         }
         for p in pa..=pb {
             if !out.contains(&p) {
@@ -73,18 +74,18 @@ pub fn port_list(s: &str) -> Result<Vec<u16>> {
             }
         }
         if out.len() > MAX_PORTS {
-            return Err(Error::invalid(format!("{MAX_PORTS} ports au plus")));
+            return Err(Error::invalid(msg!("val.ports_max", max = MAX_PORTS)));
         }
     }
     Ok(out)
 }
 
 /// Entier borné (durées, compteurs).
-pub fn bounded(name: &str, v: u64, min: u64, max: u64) -> Result<u64> {
+pub fn bounded(name: impl Into<Msg>, v: u64, min: u64, max: u64) -> Result<u64> {
     if (min..=max).contains(&v) {
         Ok(v)
     } else {
-        Err(Error::invalid(format!("{name} hors bornes ({min}-{max})")))
+        Err(Error::invalid(msg!("val.bounds", name = name.into(), min = min, max = max)))
     }
 }
 
@@ -94,18 +95,18 @@ pub fn community(s: &str) -> Result<String> {
         return Ok("public".into());
     }
     if s.len() > 64 || !s.bytes().all(|b| (0x21..0x7f).contains(&b)) {
-        return Err(Error::invalid("communauté SNMP invalide (ASCII imprimable, 64 car. max)"));
+        return Err(Error::invalid(msg!("val.community")));
     }
     Ok(s.to_string())
 }
 
 /// IPv4 littérale.
-pub fn ipv4(name: &str, s: &str) -> Result<Ipv4Addr> {
-    s.trim().parse().map_err(|_| Error::invalid(format!("{name} invalide : IPv4 attendue")))
+pub fn ipv4(name: impl Into<Msg>, s: &str) -> Result<Ipv4Addr> {
+    s.trim().parse().map_err(|_| Error::invalid(msg!("val.ipv4", name = name.into())))
 }
 
 /// IPv4 facultative (chaîne vide = absente).
-pub fn opt_ipv4(name: &str, s: &str) -> Result<Option<Ipv4Addr>> {
+pub fn opt_ipv4(name: impl Into<Msg>, s: &str) -> Result<Option<Ipv4Addr>> {
     if s.trim().is_empty() {
         Ok(None)
     } else {
@@ -115,11 +116,11 @@ pub fn opt_ipv4(name: &str, s: &str) -> Result<Option<Ipv4Addr>> {
 
 /// Masque décimal contigu (255.255.255.0) → préfixe.
 pub fn mask_to_prefix(mask: &str) -> Result<u8> {
-    let m: Ipv4Addr = mask.trim().parse().map_err(|_| Error::invalid("masque de sous-réseau invalide"))?;
+    let m: Ipv4Addr = mask.trim().parse().map_err(|_| Error::invalid(msg!("val.mask")))?;
     let v = u32::from(m);
     let ones = v.leading_ones();
     if v.checked_shl(ones).unwrap_or(0) != 0 {
-        return Err(Error::invalid("masque de sous-réseau non contigu"));
+        return Err(Error::invalid(msg!("val.mask_holes")));
     }
     Ok(ones as u8)
 }
@@ -127,7 +128,7 @@ pub fn mask_to_prefix(mask: &str) -> Result<u8> {
 /// Préfixe → masque décimal.
 pub fn prefix_to_mask(prefix: u8) -> Result<Ipv4Addr> {
     if prefix > 32 {
-        return Err(Error::invalid("préfixe invalide (0-32)"));
+        return Err(Error::invalid(msg!("val.prefix")));
     }
     let m = if prefix == 0 { 0 } else { u32::MAX << (32 - u32::from(prefix)) };
     Ok(Ipv4Addr::from(m))
@@ -141,7 +142,7 @@ pub fn opt_mtu(s: &str) -> Result<Option<u32>> {
     }
     match s.parse::<u32>() {
         Ok(v) if (68..=65535).contains(&v) => Ok(Some(v)),
-        _ => Err(Error::invalid("MTU invalide (68-65535)")),
+        _ => Err(Error::invalid(msg!("val.mtu"))),
     }
 }
 
@@ -153,7 +154,7 @@ pub fn opt_vlan(s: &str) -> Result<Option<u16>> {
     }
     match s.parse::<u16>() {
         Ok(v) if (1..=4094).contains(&v) => Ok(Some(v)),
-        _ => Err(Error::invalid("VLAN invalide (1-4094)")),
+        _ => Err(Error::invalid(msg!("val.vlan"))),
     }
 }
 
@@ -166,7 +167,7 @@ pub fn linux_iface(s: &str) -> Result<String> {
         || s == "."
         || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
-        return Err(Error::invalid("nom d'interface invalide"));
+        return Err(Error::invalid(msg!("val.iface")));
     }
     Ok(s.to_string())
 }
@@ -182,7 +183,7 @@ pub fn windows_alias(s: &str) -> Result<String> {
                 || matches!(c, '\'' | '"' | '`' | '$' | ';' | '|' | '&' | '(' | ')' | '{' | '}' | '<' | '>' | '\\')
         })
     {
-        return Err(Error::invalid("nom d'interface invalide"));
+        return Err(Error::invalid(msg!("val.iface")));
     }
     Ok(s.to_string())
 }
@@ -200,7 +201,7 @@ pub fn iface(s: &str) -> Result<String> {
 pub fn mac(s: &str) -> Result<String> {
     let hex: String = s.chars().filter(|c| !matches!(c, ':' | '-' | '.' | ' ')).collect();
     if hex.len() != 12 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Error::invalid("adresse MAC invalide"));
+        return Err(Error::invalid(msg!("val.mac")));
     }
     let h = hex.to_ascii_lowercase();
     Ok((0..6).map(|i| &h[i * 2..i * 2 + 2]).collect::<Vec<_>>().join(":"))
@@ -211,20 +212,20 @@ pub fn mac(s: &str) -> Result<String> {
 pub fn profile_name(s: &str) -> Result<String> {
     let s = s.trim();
     if s.is_empty() || s.chars().count() > 64 || !s.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-')) {
-        return Err(Error::invalid("nom de profil invalide (lettres, chiffres, espace, _ et -, 64 car. max)"));
+        return Err(Error::invalid(msg!("val.profile")));
     }
     Ok(s.to_string())
 }
 
 /// Nom de DC / serveur : charset d'hôte strict.
 pub fn server_name(s: &str) -> Result<String> {
-    host(s).map_err(|_| Error::invalid("nom de serveur invalide"))
+    host(s).map_err(|_| Error::invalid(msg!("val.server")))
 }
 
 /// Compte Windows `DOMAINE\compte`, `compte@domaine` ou `.\compte`.
 pub fn windows_account(s: &str) -> Result<String> {
     if s.is_empty() || s.len() > 256 || !no_ctrl(s) || s.starts_with('-') || s.contains(['"', '\'', '`']) {
-        return Err(Error::invalid("compte de service invalide"));
+        return Err(Error::invalid(msg!("val.account")));
     }
     Ok(s.to_string())
 }
@@ -232,7 +233,7 @@ pub fn windows_account(s: &str) -> Result<String> {
 /// Secret (mot de passe, communauté) : aucun caractère de contrôle, 1 Kio max.
 pub fn secret(s: &str) -> Result<String> {
     if s.len() > 1024 || !no_ctrl(s) {
-        return Err(Error::invalid("secret invalide (caractère de contrôle ou trop long)"));
+        return Err(Error::invalid(msg!("val.secret")));
     }
     Ok(s.to_string())
 }
@@ -240,7 +241,7 @@ pub fn secret(s: &str) -> Result<String> {
 /// Texte libre court sans caractère de contrôle.
 pub fn text(name: &str, s: &str, max: usize) -> Result<String> {
     if s.chars().count() > max || !no_ctrl(s) {
-        return Err(Error::invalid(format!("{name} invalide ({max} car. max, sans caractère de contrôle)")));
+        return Err(Error::invalid(msg!("val.text", name = name, max = max)));
     }
     Ok(s.to_string())
 }
@@ -249,10 +250,10 @@ pub fn text(name: &str, s: &str, max: usize) -> Result<String> {
 pub fn targets(list: &[String]) -> Result<Vec<Ipv4Addr>> {
     let list: Vec<&String> = list.iter().filter(|s| !s.trim().is_empty()).collect();
     if list.is_empty() {
-        return Err(Error::invalid("indiquer au moins un équipement"));
+        return Err(Error::invalid(msg!("val.devices_empty")));
     }
     if list.len() > MAX_DEVICES {
-        return Err(Error::invalid(format!("trop d'équipements (max {MAX_DEVICES})")));
+        return Err(Error::invalid(msg!("common.too_many", max = MAX_DEVICES)));
     }
     list.iter().map(|s| target(s)).collect()
 }
@@ -263,13 +264,13 @@ pub fn targets(list: &[String]) -> Result<Vec<Ipv4Addr>> {
 pub fn range(s: &str) -> Result<Vec<Ipv4Addr>> {
     let s = s.trim();
     if s.is_empty() {
-        return Err(Error::invalid("indiquer une plage (ex. 192.0.2.0/24)"));
+        return Err(Error::invalid(msg!("val.range_empty")));
     }
     let (start, end): (u32, u32) = if let Some((net, bits)) = s.split_once('/') {
-        let base: Ipv4Addr = net.trim().parse().map_err(|_| Error::invalid("adresse CIDR invalide"))?;
-        let bits: u32 = bits.trim().parse().map_err(|_| Error::invalid("préfixe CIDR invalide"))?;
+        let base: Ipv4Addr = net.trim().parse().map_err(|_| Error::invalid(msg!("val.cidr_ip")))?;
+        let bits: u32 = bits.trim().parse().map_err(|_| Error::invalid(msg!("val.cidr_prefix")))?;
         if bits > 32 {
-            return Err(Error::invalid("préfixe CIDR invalide"));
+            return Err(Error::invalid(msg!("val.cidr_prefix")));
         }
         let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits) };
         let net = u32::from(base) & mask;
@@ -280,26 +281,26 @@ pub fn range(s: &str) -> Result<Vec<Ipv4Addr>> {
             (net, last)
         }
     } else if let Some((lo, hi)) = s.split_once('-') {
-        let lo: Ipv4Addr = lo.trim().parse().map_err(|_| Error::invalid("adresse de début invalide"))?;
+        let lo: Ipv4Addr = lo.trim().parse().map_err(|_| Error::invalid(msg!("val.range_start")))?;
         let hi = hi.trim();
         let hi: Ipv4Addr = if hi.contains('.') {
-            hi.parse().map_err(|_| Error::invalid("adresse de fin invalide"))?
+            hi.parse().map_err(|_| Error::invalid(msg!("val.range_stop")))?
         } else {
             let o = lo.octets();
-            let l: u8 = hi.parse().map_err(|_| Error::invalid("fin de plage invalide"))?;
+            let l: u8 = hi.parse().map_err(|_| Error::invalid(msg!("val.range_last")))?;
             Ipv4Addr::new(o[0], o[1], o[2], l)
         };
         (u32::from(lo), u32::from(hi))
     } else {
-        let ip: Ipv4Addr = s.parse().map_err(|_| Error::invalid("adresse invalide"))?;
+        let ip: Ipv4Addr = s.parse().map_err(|_| Error::invalid(msg!("val.ip")))?;
         (u32::from(ip), u32::from(ip))
     };
     if end < start {
-        return Err(Error::invalid("plage inversée"));
+        return Err(Error::invalid(msg!("val.range_inverted")));
     }
     let count = u64::from(end - start) + 1;
     if count > MAX_RANGE as u64 {
-        return Err(Error::invalid(format!("plage trop large ({count} hôtes, max {MAX_RANGE})")));
+        return Err(Error::invalid(msg!("val.range_large", count = count, max = MAX_RANGE)));
     }
     let ips: Vec<Ipv4Addr> = (start..=end).map(Ipv4Addr::from).collect();
     for ip in &ips {
@@ -317,7 +318,7 @@ mod tests {
     #[test]
     fn port_lists() {
         assert_eq!(port_list("80, 443;8000-8002 80").unwrap(), vec![80, 443, 8000, 8001, 8002]);
-        assert!(port_list("70000").unwrap_err().message.contains("70000"));
+        assert!(port_list("70000").unwrap_err().message.to_string().contains("70000"));
         assert!(port_list("10-5").is_err());
         assert!(port_list("1-100").is_err());
         assert!(port_list("x").is_err());

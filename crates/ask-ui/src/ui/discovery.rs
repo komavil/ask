@@ -123,7 +123,7 @@ pub fn snmp() -> impl IntoView {
                 state::task_end("snmp");
                 let n = hosts.with_untracked(|h| h.len());
                 let out: String = hosts.with_untracked(|h| h.iter().map(|p| format!("{}\t{}\t{}\t{}\n", p.ip, p.name, p.vendor, p.descr)).collect());
-                state::journal("Scanner SNMP", &r2, state::now_ms() - t0, if fail.get_untracked().is_some() { "ko" } else { "ok" }, &format!("{n} hôte(s)"), &out);
+                state::journal("Scanner SNMP", &r2, state::now_ms() - t0, if fail.get_untracked().is_some() { "ko" } else { "ok" }, &tp("{n} hôte(s)", &[("n", n.to_string())]), &out);
                 state::summarize("snmp", "plain", tp("{n} hôtes", &[("n", n.to_string())]), 0);
             }
             _ => {}
@@ -448,7 +448,7 @@ pub fn carte() -> impl IntoView {
         spawn_local(async move {
             match api::post::<NetMap>("/api/netmap", &body).await {
                 Ok(m) => {
-                    state::journal("Carte LLDP / CDP", &format!("{} appareil(s)", list.len()), state::now_ms() - t0, if m.warnings.is_empty() { "ok" } else { "warn" }, &format!("{} nœud(s), {} lien(s)", m.nodes.len(), m.links.len()), &m.warnings.join("\n"));
+                    state::journal("Carte LLDP / CDP", &tp("{n} appareil(s)", &[("n", list.len().to_string())]), state::now_ms() - t0, if m.warnings.is_empty() { "ok" } else { "warn" }, &tp("{n} nœud(s), {l} lien(s)", &[("n", m.nodes.len().to_string()), ("l", m.links.len().to_string())]), &m.warnings.join("\n"));
                     set_map(m);
                 }
                 Err(e) => err.set(Some(e.message)),
@@ -603,7 +603,7 @@ pub fn iface() -> impl IntoView {
                 Ok(d) => {
                     demo.set(is_demo);
                     if !is_demo {
-                        let sw = d.lldp.as_ref().map(|l| format!("{} {}", l.switch, l.port)).or_else(|| d.cdp.as_ref().map(|c| format!("{} {}", c.switch, c.port))).unwrap_or_else(|| "aucun switch annoncé".into());
+                        let sw = d.lldp.as_ref().map(|l| format!("{} {}", l.switch, l.port)).or_else(|| d.cdp.as_ref().map(|c| format!("{} {}", c.switch, c.port))).unwrap_or_else(|| t("aucun switch annoncé"));
                         state::journal("Interface locale", &name, state::now_ms() - t0, if d.lldp.is_some() || d.cdp.is_some() { "ok" } else { "warn" }, &sw, &d.note);
                     }
                     let vl = d.lldp.as_ref().and_then(|l| l.pvid).or_else(|| d.cdp.as_ref().and_then(|c| c.native_vlan));
@@ -639,7 +639,7 @@ pub fn iface() -> impl IntoView {
                 Ok(v) => {
                     let ok = v["ok"].as_bool().unwrap_or(false);
                     let log: Vec<String> = v["log"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                    state::journal("Interface locale", &name, state::now_ms() - t0, if ok { "ok" } else { "ko" }, if ok { "configuration appliquée" } else { "échec de la configuration" }, &log.join("\n"));
+                    state::journal("Interface locale", &name, state::now_ms() - t0, if ok { "ok" } else { "ko" }, &if ok { t("configuration appliquée") } else { t("échec de la configuration") }, &log.join("\n"));
                     if ok {
                         if v["revert_pending"].as_bool().unwrap_or(false) {
                             revert.set(Some((state::now_ms(), v["revert_secs"].as_u64().unwrap_or(60))));

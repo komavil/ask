@@ -8,6 +8,7 @@
 //! (poste d'administration, double-clic). Une entrée illisible est ignorée,
 //! jamais interprétée comme « tout autoriser ».
 
+use crate::msg;
 use crate::{Error, Result};
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;
@@ -86,7 +87,7 @@ pub fn check(ip: Ipv4Addr) -> Result<()> {
     if allowed(ip) {
         Ok(())
     } else {
-        Err(Error::forbidden(format!("cible {ip} hors du périmètre autorisé (ASK_ALLOWED_NETS)")))
+        Err(Error::forbidden(msg!("net.out_of_scope", ip = ip)))
     }
 }
 

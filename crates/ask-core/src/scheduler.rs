@@ -5,6 +5,7 @@
 //! apparaît (`mail_on_problem`). Plus la mise à jour mensuelle des bases
 //! GeoIP/OUI (`geoip_auto`, `oui_auto`).
 
+use crate::{msg, Msg};
 use crate::config::{self, Config};
 use crate::{journal, mail, report};
 use serde::Serialize;
@@ -18,7 +19,7 @@ pub struct SectionStatus {
     /// Secondes Unix du dernier passage.
     pub last_run: i64,
     pub problems: usize,
-    pub summary: String,
+    pub summary: Msg,
 }
 
 /// État du planificateur (écran « Synthèse par email »). 0 = jamais.
@@ -28,7 +29,7 @@ pub struct Status {
     pub last_digest: i64,
     pub last_digest_problems: usize,
     pub last_alert: i64,
-    pub last_alert_subject: String,
+    pub last_alert_subject: Msg,
     pub next_digest: i64,
 }
 
@@ -44,11 +45,11 @@ pub fn status() -> Status {
 }
 
 /// Résumé d'une section pour le journal : « OK » ou « N problème(s) ».
-pub fn summary_of(problems: usize) -> String {
+pub fn summary_of(problems: usize) -> Msg {
     if problems == 0 {
-        "OK".into()
+        msg!("sched.ok")
     } else {
-        format!("{problems} problème(s)")
+        msg!("sched.problems", n = problems)
     }
 }
 
@@ -93,6 +94,7 @@ fn scheduler_loop() {
         }
         let on_problem = config::get(&cfg, "mail_on_problem", "0") == "1";
         let every_h: u64 = config::get(&cfg, "mail_every_hours", "24").trim().parse().unwrap_or(24).clamp(1, 24 * 31);
+        let lang = report::lang(&cfg);
         let mut alert_body = String::new();
         let mut alert_probs = 0;
         for key in enabled(&cfg) {
@@ -101,8 +103,8 @@ fn scheduler_loop() {
             }
             last_run.insert(key, Instant::now());
             let t0 = Instant::now();
-            let (html, prob) = report::run_one(&cfg, key);
-            let text = report::html_to_text(&html);
+            let section = report::run_one(&cfg, key);
+            let prob = section.problems;
             let now = journal::now_unix();
             with_status(|st| {
                 st.sections.insert(key.to_string(), SectionStatus { last_run: now, problems: prob, summary: summary_of(prob) });
@@ -114,20 +116,20 @@ fn scheduler_loop() {
                     duration_ms: t0.elapsed().as_millis() as u64,
                     result: if prob > 0 { "ko" } else { "ok" }.into(),
                     summary: summary_of(prob),
-                    output: text,
+                    output: section.text(),
                 },
                 "scheduler",
             );
             let was = in_problem.insert(key, prob > 0).unwrap_or(false);
             if on_problem && prob > 0 && !was {
                 alert_probs += prob;
-                alert_body.push_str(&html);
+                alert_body.push_str(&section.html(lang));
             }
         }
         if alert_probs > 0 {
             let host = crate::net::hostname();
-            let subject = report::subject_line(&cfg, &host, &format!("⚠ ALERTE : {alert_probs} problème(s)"));
-            if let Err(e) = mail::send(&cfg, &subject, &report::page(&host, "Problème(s) détecté(s) à l'instant.", &alert_body)) {
+            let subject = report::subject_line(&cfg, &host, msg!("sched.alert", n = alert_probs));
+            if let Err(e) = mail::send(&cfg, &subject.text(lang), &report::page(&host, &msg!("rep.intro_alert"), &alert_body, lang)) {
                 eprintln!("ask : alerte email non envoyée : {e}");
             }
             with_status(|st| {
@@ -154,11 +156,11 @@ fn scheduler_loop() {
 }
 
 /// Email de test immédiat avec toutes les sections cochées.
-pub fn send_test() -> crate::Result<String> {
+pub fn send_test() -> crate::Result<Msg> {
     let cfg = config::load();
     let (subject, html) = report::build(&cfg, &enabled(&cfg));
     mail::send(&cfg, &subject, &html)?;
-    Ok("Email de test envoyé.".into())
+    Ok(msg!("sched.test_sent"))
 }
 
 #[cfg(test)]

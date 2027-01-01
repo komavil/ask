@@ -3,12 +3,11 @@
 //! extracteurs qui renvoient des erreurs JSON, exécution bornée des travaux.
 
 use crate::auth::Auth;
-use ask_core::{Error, ErrorKind};
+use ask_core::{msg, Error, ErrorKind, Msg};
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::sync::Arc;
@@ -55,12 +54,12 @@ impl AppState {
     }
 
     pub fn permit(&self) -> Result<OwnedSemaphorePermit, ApiError> {
-        self.jobs.clone().try_acquire_owned().map_err(|_| ApiError::busy("serveur occupé : trop de traitements en cours, réessayer dans un instant"))
+        self.jobs.clone().try_acquire_owned().map_err(|_| ApiError::busy(msg!("srv.busy")))
     }
 }
 
-pub fn exclusive(lock: &Arc<Mutex<()>>, what: &str) -> Result<OwnedMutexGuard<()>, ApiError> {
-    lock.clone().try_lock_owned().map_err(|_| ApiError::conflict(format!("{what} déjà en cours")))
+pub fn exclusive(lock: &Arc<Mutex<()>>, what: Msg) -> Result<OwnedMutexGuard<()>, ApiError> {
+    lock.clone().try_lock_owned().map_err(|_| ApiError::conflict(msg!("srv.running", what = what)))
 }
 
 /// Erreur d'API : `{"error": message, "code": code}` + statut HTTP.
@@ -68,18 +67,18 @@ pub fn exclusive(lock: &Arc<Mutex<()>>, what: &str) -> Result<OwnedMutexGuard<()
 pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
-    pub message: String,
+    pub message: Msg,
 }
 
 impl ApiError {
-    pub fn busy(m: impl Into<String>) -> Self {
+    pub fn busy(m: impl Into<Msg>) -> Self {
         ApiError { status: StatusCode::SERVICE_UNAVAILABLE, code: "busy", message: m.into() }
     }
-    pub fn conflict(m: impl Into<String>) -> Self {
+    pub fn conflict(m: impl Into<Msg>) -> Self {
         ApiError { status: StatusCode::CONFLICT, code: "conflict", message: m.into() }
     }
     pub fn unauthorized() -> Self {
-        ApiError { status: StatusCode::UNAUTHORIZED, code: "unauthorized", message: "authentification requise".into() }
+        ApiError { status: StatusCode::UNAUTHORIZED, code: "unauthorized", message: msg!("srv.auth") }
     }
 }
 
@@ -103,6 +102,18 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Réponse JSON : chaque message du moteur part en texte français et en code + valeurs (voir `ask_msg::wire`).
+pub struct Json<T>(pub T);
+
+impl<T: Serialize> IntoResponse for Json<T> {
+    fn into_response(self) -> Response {
+        match serde_json::to_value(self.0) {
+            Ok(v) => axum::Json(ask_msg::wire(v)).into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+}
+
 pub type ApiResult<T> = Result<T, ApiError>;
 
 /// Corps JSON ; rejet → 400 JSON.
@@ -111,7 +122,7 @@ pub struct ApiJson<T>(pub T);
 impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
     type Rejection = ApiError;
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        Json::<T>::from_request(req, state).await.map(|Json(v)| ApiJson(v)).map_err(|r| ApiError::from(Error::invalid(r.body_text())))
+        axum::Json::<T>::from_request(req, state).await.map(|axum::Json(v)| ApiJson(v)).map_err(|r| ApiError::from(Error::invalid(r.body_text())))
     }
 }
 
@@ -142,8 +153,8 @@ where
         f()
     });
     match tokio::time::timeout(timeout, h).await {
-        Err(_) => Err(Error::timeout("délai de réponse dépassé").into()),
-        Ok(Err(_)) => Err(Error::failed("erreur interne du traitement").into()),
+        Err(_) => Err(Error::timeout(msg!("srv.timeout")).into()),
+        Ok(Err(_)) => Err(Error::failed(msg!("srv.internal")).into()),
         Ok(Ok(r)) => r.map(Json).map_err(ApiError::from),
     }
 }

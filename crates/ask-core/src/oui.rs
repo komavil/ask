@@ -3,6 +3,7 @@
 //! Wireshark posé dans le dossier de données. Gère /24, /28 (MA-M), /36 (MA-S).
 //! La MAC ne donne que le constructeur, jamais le modèle.
 
+use crate::msg;
 use crate::download;
 use crate::Result;
 use serde::Serialize;
@@ -113,11 +114,11 @@ pub fn db_age_days() -> Option<u64> {
 }
 
 /// Télécharge le fichier `manuf` de Wireshark et recharge.
-pub fn update() -> Result<String> {
+pub fn update() -> Result<crate::Msg> {
     const URL: &str = "https://www.wireshark.org/download/automated/data/manuf";
     download::fetch_to(URL, &download::target_dir().join("manuf"), false)?;
     reload();
-    Ok(format!("Base constructeurs mise à jour : {} entrées OUI.", count()))
+    Ok(msg!("oui.updated", n = count()))
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ impl Sink for ChannelSink {
         if self.gone {
             return false;
         }
-        let mut ev = Event::default().event(event).data(data.to_string());
+        let mut ev = Event::default().event(event).data(ask_msg::wire(data).to_string());
         let start = Instant::now();
         loop {
             match self.tx.try_send(ev) {

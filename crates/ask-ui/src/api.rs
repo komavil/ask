@@ -12,7 +12,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortController, EventSource, MessageEvent, Request, RequestCredentials, RequestInit, Response};
 
-/// Erreur d'appel : message lisible (français, renvoyé par le serveur), code machine, statut HTTP.
+/// Erreur d'appel : message dans la langue de l'interface, code machine, statut HTTP.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApiError {
     pub message: String,
@@ -22,7 +22,7 @@ pub struct ApiError {
 
 impl ApiError {
     fn net(e: &JsValue) -> ApiError {
-        let m = e.as_string().or_else(|| Reflect::get(e, &"message".into()).ok().and_then(|v| v.as_string())).unwrap_or_else(|| "erreur réseau".into());
+        let m = e.as_string().or_else(|| Reflect::get(e, &"message".into()).ok().and_then(|v| v.as_string())).unwrap_or_else(|| crate::i18n::t("erreur réseau"));
         ApiError { message: format!("{} ({m})", crate::i18n::t("Serveur ASK injoignable")), code: "network".into(), status: 0 }
     }
 }
@@ -68,8 +68,15 @@ async fn text_of(resp: &Response) -> String {
     }
 }
 
+/// JSON du serveur, textes du moteur dans la langue de l'interface.
+fn read(text: &str) -> serde_json::Result<Value> {
+    let mut v = serde_json::from_str(text)?;
+    crate::i18n::localize(&mut v);
+    Ok(v)
+}
+
 fn error_of(status: u16, text: &str) -> ApiError {
-    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let v: Value = read(text).unwrap_or(Value::Null);
     let message = v["error"].as_str().map(str::to_string).unwrap_or_else(|| if text.trim().is_empty() { format!("HTTP {status}") } else { text.trim().chars().take(300).collect() });
     ApiError { message, code: v["code"].as_str().unwrap_or("").to_string(), status }
 }
@@ -80,7 +87,7 @@ async fn decode<T: DeserializeOwned>(resp: Response) -> Result<T, ApiError> {
     if !resp.ok() {
         return Err(error_of(status, &text));
     }
-    serde_json::from_str(&text).map_err(|e| ApiError { message: format!("réponse illisible : {e}"), code: "decode".into(), status })
+    read(&text).and_then(serde_json::from_value).map_err(|e| ApiError { message: crate::i18n::tp("réponse illisible : {e}", &[("e", e.to_string())]), code: "decode".into(), status })
 }
 
 pub async fn get<T: DeserializeOwned>(url: &str) -> Result<T, ApiError> {
@@ -230,7 +237,7 @@ pub fn sse(url: &str, events: &[&str], on: OnEvent) -> Stream {
         let n2 = name.clone();
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             let data = ev.dyn_ref::<MessageEvent>().and_then(|m| m.data().as_string()).unwrap_or_default();
-            let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            let v: Value = read(&data).unwrap_or(Value::Null);
             s2.emit(&n2, v);
         });
         let _ = es.add_event_listener_with_callback(&name, cb.as_ref().unchecked_ref());
@@ -241,7 +248,7 @@ pub fn sse(url: &str, events: &[&str], on: OnEvent) -> Stream {
     let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
         match ev.dyn_ref::<MessageEvent>().and_then(|m| m.data().as_string()) {
             Some(data) => {
-                let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                let v: Value = read(&data).unwrap_or(Value::Null);
                 s3.emit("error", v);
             }
             None => {
@@ -343,7 +350,7 @@ pub fn post_sse(url: &str, body: Value, on: OnEvent) -> Stream {
             let (events, rest) = parse_sse(&buf);
             buf = rest;
             for (name, data) in events {
-                let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                let v: Value = read(&data).unwrap_or(Value::Null);
                 s2.emit(&name, v);
             }
         }

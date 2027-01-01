@@ -5,6 +5,7 @@
 //! parallèle, avec un délai ; il émet `id<TAB>sévérité<TAB>DC<TAB>détail`.
 //! La liste des DC est transmise par variable d'environnement (`ASK_DCS`).
 
+use crate::{msg, Msg};
 use crate::Result;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,23 @@ const CHECKS: &[(&str, &str, &str)] = &[
      "Sur un DC, le canal sécurisé se vérifie via le service Netlogon (auth + réplication en dépendent). S'il est arrêté, l'authentification du DC est KO. Diag : nltest /sc_verify:<domaine>."),
 ];
 
+/// Nom d'un contrôle dans les messages (email, journal).
+pub fn title(id: &str) -> Msg {
+    match id {
+        "dns" => msg!("chk.dns"),
+        "time" => msg!("chk.time"),
+        "ports" => msg!("chk.ports"),
+        "usn" => msg!("chk.usn"),
+        "tombstone" => msg!("chk.tombstone"),
+        "sysvol" => msg!("chk.sysvol"),
+        "sysvolacl" => msg!("chk.sysvolacl"),
+        "dfsr" => msg!("chk.dfsr"),
+        "disk" => msg!("chk.disk"),
+        "securechannel" => msg!("chk.securechannel"),
+        other => Msg::raw(other),
+    }
+}
+
 /// Commandes natives à lancer en complément.
 const COMMANDS: &[&str] = &[
     "repadmin /replsummary",
@@ -43,9 +61,9 @@ const COMMANDS: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Item {
-    pub dc: String,
+    pub dc: Msg,
     pub severity: String,
-    pub detail: String,
+    pub detail: Msg,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +110,16 @@ pub fn build(by_id: &HashMap<String, Vec<Item>>) -> Report {
     }
 }
 
+/// Texte d'une ligne de contrôle : `code<TAB>nom=valeur…` (codes `diag.…`), sinon texte brut du système.
+fn coded(s: &str) -> Msg {
+    let mut p = s.trim().split('\t');
+    let id = p.next().unwrap_or("");
+    if !id.starts_with("diag.") || !ask_msg::catalog().contains_key(id) {
+        return Msg::raw(s.trim());
+    }
+    p.filter_map(|a| a.split_once('=')).fold(Msg::new(id), |m, (k, v)| if k == "gb" || k == "s" { m.with(k, crate::dec(v)) } else { m.with(k, v.trim()) })
+}
+
 /// Lignes `id<TAB>sévérité<TAB>DC<TAB>détail` → id → éléments (ids inconnus ignorés).
 pub fn parse(out: &str) -> HashMap<String, Vec<Item>> {
     let valid: HashSet<&str> = CHECKS.iter().map(|(id, _, _)| *id).collect();
@@ -99,7 +127,7 @@ pub fn parse(out: &str) -> HashMap<String, Vec<Item>> {
     for line in out.lines() {
         let p: Vec<&str> = line.splitn(4, '\t').collect();
         if p.len() == 4 && valid.contains(p[0]) {
-            by_id.entry(p[0].to_string()).or_default().push(Item { severity: p[1].trim().to_string(), dc: p[2].trim().to_string(), detail: p[3].trim().to_string() });
+            by_id.entry(p[0].to_string()).or_default().push(Item { severity: p[1].trim().to_string(), dc: coded(p[2]), detail: coded(p[3]) });
         }
     }
     by_id
@@ -123,13 +151,13 @@ pub fn items_for(id: &str, out: &str, err: &str) -> Vec<Item> {
         return items;
     }
     let e = err.trim();
-    let detail = if e.is_empty() { "aucune sortie (contrôle interrompu ?)".to_string() } else { format!("échec : {}", e.lines().next().unwrap_or(e)) };
-    vec![Item { dc: String::new(), severity: "skip".into(), detail }]
+    let detail = if e.is_empty() { msg!("diag.no_output") } else { msg!("common.failed_with", e = e.lines().next().unwrap_or(e)) };
+    vec![Item { dc: Msg::default(), severity: "skip".into(), detail }]
 }
 
 #[cfg(not(windows))]
 pub fn run_each(_on: &mut dyn FnMut(Check) -> bool) -> Result<usize> {
-    Err(crate::Error::unsupported("diagnostic AD disponible uniquement depuis un contrôleur de domaine Windows — essayer le mode démo"))
+    Err(crate::Error::unsupported(msg!("diag.unsupported")))
 }
 
 /// Lance les contrôles en parallèle et appelle `on` dès que CHACUN se termine
@@ -139,7 +167,7 @@ pub fn run_each(on: &mut dyn FnMut(Check) -> bool) -> Result<usize> {
     use crate::{proc, Error};
     use std::time::Duration;
 
-    const PREAMBLE: &str = "$ErrorActionPreference='Continue'; $T=[char]9\nfunction Emit($id,$sev,$scope,$detail){ [Console]::Out.WriteLine($id+$T+$sev+$T+$scope+$T+$detail) }\nImport-Module ActiveDirectory -ErrorAction SilentlyContinue\n$dcs=@($env:ASK_DCS -split \"`n\" | Where-Object { $_ }); $me=$env:COMPUTERNAME\n";
+    const PREAMBLE: &str = "$ErrorActionPreference='Continue'; $T=[char]9\nfunction Emit($id,$sev,$scope,$code,$vals){ [Console]::Out.WriteLine((@($id,$sev,$scope,$code)+@($vals | Where-Object { $_ }) | ForEach-Object { ([string]$_) -replace '[\t\r\n]+',' ' }) -join $T) }\nImport-Module ActiveDirectory -ErrorAction SilentlyContinue\n$dcs=@($env:ASK_DCS -split \"`n\" | Where-Object { $_ }); $me=$env:COMPUTERNAME\n";
 
     let dcs_out = proc::powershell(
         "Import-Module ActiveDirectory -ErrorAction SilentlyContinue\nGet-ADDomainController -Filter * | ForEach-Object { [Console]::Out.WriteLine($_.HostName) }",
@@ -150,9 +178,9 @@ pub fn run_each(on: &mut dyn FnMut(Check) -> bool) -> Result<usize> {
     if dcs.is_empty() {
         let e = dcs_out.stderr_lossy();
         return Err(Error::failed(if e.trim().is_empty() {
-            "aucun DC retourné par Get-ADDomainController (lancé depuis un DC, module ActiveDirectory présent ?)".to_string()
+            msg!("diag.no_dc")
         } else {
-            e.trim().to_string()
+            e.trim().into()
         }));
     }
     let dcs_env = dcs.join("\n");
@@ -162,10 +190,10 @@ pub fn run_each(on: &mut dyn FnMut(Check) -> bool) -> Result<usize> {
             let env = dcs_env.as_str();
             let tx = tx.clone();
             s.spawn(move || {
-                let script = format!("{PREAMBLE}try {{\n{body}\n}} catch {{ Emit '{id}' 'skip' '' ('ERREUR: '+$_.Exception.Message) }}\n");
+                let script = format!("{PREAMBLE}try {{\n{body}\n}} catch {{ Emit '{id}' 'skip' '' 'diag.raw_error' ('e='+$_.Exception.Message) }}\n");
                 let r = match proc::powershell(&script, &[("ASK_DCS", env)], Duration::from_secs(240)) {
                     Ok(o) => (*id, o.stdout_lossy(), o.stderr_lossy()),
-                    Err(e) => (*id, String::new(), e.message),
+                    Err(e) => (*id, String::new(), e.to_string()),
                 };
                 let _ = tx.send(r);
             });
@@ -227,7 +255,7 @@ foreach($dc in $dcs){
     $cfg = Get-CimInstance -ComputerName $dc -Class Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=true' -ErrorAction Stop
     $dns=@(); foreach($c in $cfg){ if($c.DNSServerSearchOrder){ $dns += $c.DNSServerSearchOrder } }
     $dns=$dns | Select-Object -Unique
-    if(-not $dns){ Emit 'dns' 'warn' $dc 'aucun DNS configure'; continue }
+    if(-not $dns){ Emit 'dns' 'warn' $dc 'diag.dns_none'; continue }
     $bad=@(); $other=$false
     foreach($ip in $dns){
       if($ip -eq '127.0.0.1' -or $ip -eq '::1'){ continue }
@@ -235,10 +263,10 @@ foreach($dc in $dcs){
       if(-not $priv){ $bad += $ip }
       $other=$true
     }
-    if($bad){ Emit 'dns' 'error' $dc ('DNS public/externe : '+($bad -join ', ')) }
-    elseif(-not $other){ Emit 'dns' 'warn' $dc 'pointe uniquement sur lui-meme (127.0.0.1)' }
+    if($bad){ Emit 'dns' 'error' $dc 'diag.dns_public' ('list='+($bad -join ', ')) }
+    elseif(-not $other){ Emit 'dns' 'warn' $dc 'diag.dns_self' }
     else { Emit 'dns' 'ok' $dc ($dns -join ', ') }
-  } catch { Emit 'dns' 'skip' $dc 'injoignable' }
+  } catch { Emit 'dns' 'skip' $dc 'diag.unreachable' }
 }
 "#),
     ("time", r#"
@@ -247,10 +275,10 @@ foreach($dc in $dcs){
     $u=Get-CimInstance -ComputerName $dc -ClassName Win32_UTCTime -ErrorAction Stop
     $rt=[datetime]::new([int]$u.Year,[int]$u.Month,[int]$u.Day,[int]$u.Hour,[int]$u.Minute,[int]$u.Second,[System.DateTimeKind]::Utc)
     $sec=[int][math]::Abs(([datetime]::UtcNow - $rt).TotalSeconds)
-    if($sec -gt 300){ Emit 'time' 'error' $dc ('decalage '+$sec+'s vs ce poste (>5min, Kerberos KO)') }
-    elseif($sec -gt 60){ Emit 'time' 'warn' $dc ('decalage '+$sec+'s vs ce poste') }
+    if($sec -gt 300){ Emit 'time' 'error' $dc 'diag.time_ko' ('s='+$sec) }
+    elseif($sec -gt 60){ Emit 'time' 'warn' $dc 'diag.time_warn' ('s='+$sec) }
     else { Emit 'time' 'ok' $dc ($sec.ToString()+'s') }
-  } catch { Emit 'time' 'skip' $dc ('horloge: '+$_.Exception.Message) }
+  } catch { Emit 'time' 'skip' $dc 'diag.time_error' ('e='+$_.Exception.Message) }
 }
 "#),
     ("ports", r#"
@@ -261,26 +289,26 @@ foreach($dc in $dcs){
     try { $ok=(Test-NetConnection -ComputerName $dc -Port $p -WarningAction SilentlyContinue -ErrorAction Stop).TcpTestSucceeded } catch { $ok=$false }
     if(-not $ok){ $closed += $p }
   }
-  if($closed){ Emit 'ports' 'error' $dc ('ferme(s) : '+($closed -join ', ')) }
-  else { Emit 'ports' 'ok' $dc 'RPC/LDAP/Kerberos/SMB/GC ouverts' }
+  if($closed){ Emit 'ports' 'error' $dc 'diag.ports_closed' ('list='+($closed -join ', ')) }
+  else { Emit 'ports' 'ok' $dc 'diag.ports_open' }
 }
 "#),
     ("usn", r#"
 foreach($dc in $dcs){
   try {
     $ev=Get-CimInstance -ComputerName $dc -OperationTimeoutSec 45 -Query "SELECT EventCode FROM Win32_NTLogEvent WHERE Logfile='Directory Service' AND (EventCode=2095 OR EventCode=2103)" -ErrorAction Stop
-    if($ev){ Emit 'usn' 'error' $dc 'USN rollback detecte (snapshot restaure ?) - NTDS en quarantaine' }
-    else { Emit 'usn' 'ok' $dc 'pas de rollback detecte' }
-  } catch { Emit 'usn' 'skip' $dc 'journal injoignable' }
+    if($ev){ Emit 'usn' 'error' $dc 'diag.usn_ko' }
+    else { Emit 'usn' 'ok' $dc 'diag.usn_ok' }
+  } catch { Emit 'usn' 'skip' $dc 'diag.log_unreachable' }
 }
 "#),
     ("tombstone", r#"
 foreach($dc in $dcs){
   try {
     $ev=Get-CimInstance -ComputerName $dc -OperationTimeoutSec 45 -Query "SELECT EventCode FROM Win32_NTLogEvent WHERE Logfile='Directory Service' AND EventCode=2042" -ErrorAction Stop
-    if($ev){ Emit 'tombstone' 'error' $dc 'tombstone lifetime depasse (objets lingering)' }
+    if($ev){ Emit 'tombstone' 'error' $dc 'diag.tombstone_ko' }
     else { Emit 'tombstone' 'ok' $dc 'OK' }
-  } catch { Emit 'tombstone' 'skip' $dc 'journal injoignable' }
+  } catch { Emit 'tombstone' 'skip' $dc 'diag.log_unreachable' }
 }
 "#),
     ("sysvol", r#"
@@ -288,9 +316,9 @@ foreach($dc in $dcs){
   try {
     $sh=Get-CimInstance -ComputerName $dc -Class Win32_Share -ErrorAction Stop | Select-Object -ExpandProperty Name
     $miss=@('SYSVOL','NETLOGON') | Where-Object { $sh -notcontains $_ }
-    if($miss){ Emit 'sysvol' 'error' $dc ('partage(s) absent(s) : '+($miss -join ', ')+' (DFSR/SYSVOL en erreur ?)') }
-    else { Emit 'sysvol' 'ok' $dc 'SYSVOL + NETLOGON partages' }
-  } catch { Emit 'sysvol' 'skip' $dc 'injoignable' }
+    if($miss){ Emit 'sysvol' 'error' $dc 'diag.sysvol_ko' ('list='+($miss -join ', ')) }
+    else { Emit 'sysvol' 'ok' $dc 'diag.sysvol_ok' }
+  } catch { Emit 'sysvol' 'skip' $dc 'diag.unreachable' }
 }
 "#),
     ("sysvolacl", r#"
@@ -305,22 +333,25 @@ foreach($dc in $dcs){
         if("$($ace.FileSystemRights)" -match 'Read|Modify|FullControl'){ $okRead=$true }
       }
     }
-    if($okRead){ Emit 'sysvolacl' 'ok' $dc 'Utilisateurs authentifies (S-1-5-11) : Lecture OK' }
-    else { Emit 'sysvolacl' 'error' $dc 'Utilisateurs authentifies sans Lecture sur SYSVOL (GPO non appliquees)' }
-  } catch { Emit 'sysvolacl' 'skip' $dc ('ACL injoignable: '+$_.Exception.Message) }
+    if($okRead){ Emit 'sysvolacl' 'ok' $dc 'diag.acl_ok' }
+    else { Emit 'sysvolacl' 'error' $dc 'diag.acl_ko' }
+  } catch { Emit 'sysvolacl' 'skip' $dc 'diag.acl_error' ('e='+$_.Exception.Message) }
 }
 "#),
     ("dfsr", r#"
 foreach($dc in $dcs){
   try {
     $rf=Get-CimInstance -ComputerName $dc -Namespace 'root\MicrosoftDFS' -ClassName DfsrReplicatedFolderInfo -Filter "ReplicatedFolderName='SYSVOL Share'" -ErrorAction Stop
-    if(-not $rf){ Emit 'dfsr' 'skip' $dc 'dossier replique SYSVOL introuvable (FRS ?)'; continue }
+    if(-not $rf){ Emit 'dfsr' 'skip' $dc 'diag.dfsr_none'; continue }
     $st=[int]($rf | Select-Object -First 1 -ExpandProperty State)
-    $lbl=switch($st){ 0 {'non initialise'} 1 {'initialise'} 2 {'synchro initiale'} 3 {'auto-recuperation'} 4 {'Normal'} 5 {'EN ERREUR'} default {'etat '+$st} }
-    if($st -eq 4){ Emit 'dfsr' 'ok' $dc 'DFSR SYSVOL : Normal' }
-    elseif($st -eq 5){ Emit 'dfsr' 'error' $dc 'DFSR SYSVOL EN ERREUR (replication bloquee)' }
-    else { Emit 'dfsr' 'warn' $dc ('DFSR SYSVOL : '+$lbl) }
-  } catch { Emit 'dfsr' 'skip' $dc ('DFSR injoignable: '+$_.Exception.Message) }
+    if($st -eq 4){ Emit 'dfsr' 'ok' $dc 'diag.dfsr_ok' }
+    elseif($st -eq 5){ Emit 'dfsr' 'error' $dc 'diag.dfsr_ko' }
+    elseif($st -eq 0){ Emit 'dfsr' 'warn' $dc 'diag.dfsr_0' }
+    elseif($st -eq 1){ Emit 'dfsr' 'warn' $dc 'diag.dfsr_1' }
+    elseif($st -eq 2){ Emit 'dfsr' 'warn' $dc 'diag.dfsr_2' }
+    elseif($st -eq 3){ Emit 'dfsr' 'warn' $dc 'diag.dfsr_3' }
+    else { Emit 'dfsr' 'warn' $dc 'diag.dfsr_state' ('n='+$st) }
+  } catch { Emit 'dfsr' 'skip' $dc 'diag.dfsr_error' ('e='+$_.Exception.Message) }
 }
 "#),
     ("disk", r#"
@@ -330,19 +361,19 @@ foreach($dc in $dcs){
     $drv=$os.SystemDirectory.Substring(0,2)
     $d=Get-CimInstance -ComputerName $dc -Class Win32_LogicalDisk -Filter ("DeviceID='"+$drv+"'") -ErrorAction Stop
     $gb=[math]::Round($d.FreeSpace/1GB,1); $pct=[math]::Round(100*$d.FreeSpace/$d.Size,0)
-    if($d.FreeSpace -lt 1GB -or $pct -lt 5){ Emit 'disk' 'error' $dc ($gb.ToString()+' Go libres ('+$pct+'%) sur '+$drv) }
-    elseif($pct -lt 10){ Emit 'disk' 'warn' $dc ($gb.ToString()+' Go libres ('+$pct+'%) sur '+$drv) }
-    else { Emit 'disk' 'ok' $dc ($gb.ToString()+' Go libres ('+$pct+'%)') }
-  } catch { Emit 'disk' 'skip' $dc 'disque injoignable' }
+    if($d.FreeSpace -lt 1GB -or $pct -lt 5){ Emit 'disk' 'error' $dc 'diag.disk' @(('gb='+$gb),('pct='+$pct),('drive='+$drv)) }
+    elseif($pct -lt 10){ Emit 'disk' 'warn' $dc 'diag.disk' @(('gb='+$gb),('pct='+$pct),('drive='+$drv)) }
+    else { Emit 'disk' 'ok' $dc 'diag.disk' @(('gb='+$gb),('pct='+$pct),('drive='+$drv)) }
+  } catch { Emit 'disk' 'skip' $dc 'diag.disk_error' }
 }
 "#),
     ("securechannel", r#"
 foreach($dc in $dcs){
   try {
     $svc=Get-CimInstance -ComputerName $dc -Class Win32_Service -Filter "Name='Netlogon'" -ErrorAction Stop
-    if($svc -and $svc.State -eq 'Running'){ Emit 'securechannel' 'ok' $dc 'Netlogon actif (canal inter-DC OK)' }
-    else { Emit 'securechannel' 'error' $dc ('Netlogon non demarre (etat: '+$svc.State+')') }
-  } catch { Emit 'securechannel' 'skip' $dc 'service injoignable' }
+    if($svc -and $svc.State -eq 'Running'){ Emit 'securechannel' 'ok' $dc 'diag.netlogon_ok' }
+    else { Emit 'securechannel' 'error' $dc 'diag.netlogon_ko' ('state='+$svc.State) }
+  } catch { Emit 'securechannel' 'skip' $dc 'diag.svc_error' }
 }
 "#),
 ];
@@ -350,31 +381,31 @@ foreach($dc in $dcs){
 /// Données de démonstration (mélange de cas).
 pub fn demo() -> Report {
     let lines = "\
-dns\terror\tdc-01\tdc-04.corp.example non résolu (NXDOMAIN)\n\
-dns\tok\tdc-02\t4 / 4 résolus\n\
-dns\tok\tdc-03\t4 / 4 résolus\n\
-dns\terror\tdc-04\t_ldap._tcp.dc._msdcs absent\n\
-time\tok\tdc-01\tréférence (PDC)\n\
-time\tok\tdc-02\t+0,4 s\n\
+dns\terror\tdc-01\tdiag.d_nxdomain\thost=dc-04.corp.example\n\
+dns\tok\tdc-02\tdiag.d_resolved\n\
+dns\tok\tdc-03\tdiag.d_resolved\n\
+dns\terror\tdc-04\tdiag.d_missing\thost=_ldap._tcp.dc._msdcs\n\
+time\tok\tdc-01\tdiag.d_pdc\n\
+time\tok\tdc-02\tdiag.d_offset\ts=+0.4\n\
 time\twarn\tdc-03\t+2 min 41 s\n\
-time\tok\tdc-04\t−1,2 s\n\
-ports\terror\tdc-01 → dc-04\t135 filtré (délai dépassé)\n\
-ports\tok\tautres paires\ttous ouverts\n\
-usn\tok\tdc-01\tpas de rollback détecté\n\
-usn\tok\tdc-02\tpas de rollback détecté\n\
-usn\tok\tdc-03\tpas de rollback détecté\n\
-usn\tok\tdc-04\tpas de rollback détecté\n\
-tombstone\tok\tdc-01\tdernière réplication il y a 2 min\n\
-sysvol\tok\tdc-01\tSYSVOL + NETLOGON partagés\n\
-sysvol\tok\tdc-04\tSYSVOL + NETLOGON partagés\n\
-sysvolacl\tok\tdc-01\tUtilisateurs authentifiés (S-1-5-11) : Lecture OK\n\
-dfsr\terror\tdc-01\tarriéré 214 fichiers, événement 2213\n\
-dfsr\tok\tdc-02\tétat normal\n\
-dfsr\tok\tdc-03\tétat normal\n\
-dfsr\tok\tdc-04\tétat normal\n\
-disk\twarn\tdc-02\tC: 8 % libres (4,1 Go)\n\
-disk\tok\tautres DC\t> 20 % libres\n\
-securechannel\tok\tdc-01\tNetlogon actif (canal inter-DC OK)\n";
+time\tok\tdc-04\tdiag.d_offset\ts=−1.2\n\
+ports\terror\tdc-01 → dc-04\tdiag.d_filtered\n\
+ports\tok\tdiag.d_pairs\tdiag.d_all_open\n\
+usn\tok\tdc-01\tdiag.usn_ok\n\
+usn\tok\tdc-02\tdiag.usn_ok\n\
+usn\tok\tdc-03\tdiag.usn_ok\n\
+usn\tok\tdc-04\tdiag.usn_ok\n\
+tombstone\tok\tdc-01\tdiag.d_last\n\
+sysvol\tok\tdc-01\tdiag.sysvol_ok\n\
+sysvol\tok\tdc-04\tdiag.sysvol_ok\n\
+sysvolacl\tok\tdc-01\tdiag.acl_ok\n\
+dfsr\terror\tdc-01\tdiag.d_backlog\n\
+dfsr\tok\tdc-02\tdiag.d_normal\n\
+dfsr\tok\tdc-03\tdiag.d_normal\n\
+dfsr\tok\tdc-04\tdiag.d_normal\n\
+disk\twarn\tdc-02\tdiag.disk\tgb=4.1\tpct=8\tdrive=C:\n\
+disk\tok\tdiag.d_others\tdiag.d_disk\n\
+securechannel\tok\tdc-01\tdiag.netlogon_ok\n";
     build(&parse(lines))
 }
 
@@ -395,7 +426,7 @@ mod tests {
 
     #[test]
     fn worst_severity() {
-        let mk = |s: &str| Item { dc: "d".into(), severity: s.into(), detail: String::new() };
+        let mk = |s: &str| Item { dc: "d".into(), severity: s.into(), detail: Msg::default() };
         assert_eq!(worst(&[mk("ok"), mk("error"), mk("warn")]), "error");
         assert_eq!(worst(&[mk("ok"), mk("warn")]), "warn");
         assert_eq!(worst(&[mk("ok"), mk("skip")]), "ok");

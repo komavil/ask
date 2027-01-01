@@ -31,9 +31,19 @@ All JSON is UTF-8. IPv4 only.
 - `ASK_ALLOWED_NETS` (comma-separated CIDRs) restricts every target address (ping, port, SNMP, SSH…); out-of-scope
   targets get `403 forbidden_target`.
 
+### Messages and languages
+
+Every text written by ASK is sent twice: field `x` holds the French text, field `x_msg` holds its identifier and values,
+`{"id": "health.errors", "args": {"n": 12}}`. `x_msg` is absent when the text comes from the system or a device
+(command output, device name): show `x` as is. When `x` is a list, `x_msg` is a list in the same order.
+An argument is a text, a number, `{"dec": "4.1"}` (decimal number), `{"list": […], "sep": ", "}` or another `{"id", "args"}`.
+The French and English sentences of every identifier are in `crates/ask-msg/src/messages.json`; the web interface picks
+the language from there. This applies to JSON answers, errors (`error_msg`), `{"ok": message}` (`ok_msg`) and live
+streams (`text_msg`). In the tables below, `x_msg` is not repeated.
+
 ### Errors
 
-Every error is JSON: `{"error": "<human message, French>", "code": "<code>"}`.
+Every error is JSON: `{"error": "<human message, French>", "error_msg": {"id", "args"}, "code": "<code>"}`.
 
 | HTTP | code | Meaning |
 |---|---|---|
@@ -88,7 +98,7 @@ Generic events: `line {"text"}` (text output line).
 | POST | `/api/update/pkexec` | `{}` → the state; Linux with a downloaded `.deb`: `pkexec apt-get install -y <file>` (graphical password prompt) |
 | GET | `/api/journal` | `{"entries":[{"id","ts","tool","target","duration_ms","result":"ok|warn|ko|run","summary","origin":"ui|scheduler","output":""}]}` — run log, 500 entries max, outputs omitted |
 | GET | `/api/journal/entry?id=` | One entry with its `output` (64 KiB max) |
-| POST | `/api/journal` | `{"tool","target","duration_ms","result","summary","output"}` → the stored entry (origin `ui`; the scheduler writes its own entries with origin `scheduler`) |
+| POST | `/api/journal` | `{"tool","target","duration_ms","result","summary","output"}` → the stored entry (origin `ui`; the scheduler writes its own entries with origin `scheduler`). Texts are kept as sent, in the language used when the tool ran |
 | POST | `/api/journal/clear` | Empties the run log → `{"ok"}` |
 | GET | `/api/scheduler/status` | `{"sections":{"ping|trace|port|adrepl|diag|addiff|loop":{"last_run","problems","summary"}},"last_digest","last_digest_problems","last_alert","last_alert_subject","next_digest"}` (Unix seconds, 0 = never) |
 
@@ -129,7 +139,7 @@ community defaults to `public`).
 | POST | `/api/loop/snmp` | SNMP body | `{"verdict","switches":[{"ip","ok","error","name","stp_topo","stp_since_s","max_pps","top_ports":[{"port","pps"}],"flaps":[{"mac","vendor","ip","host","from","to"}],"verdict"}]}` |
 | GET | `/api/dhcp/scan` | `seconds` (2–30, 5) | `{"verdict":"none|ok|rogue","count","servers":[{"server","offered","host"}]}` — needs admin/root (UDP 67) |
 | POST | `/api/switch/findport` | SNMP body + `"mac"` | `{"mac","found","results":[{"ip","ok","error","name","port","macs_on_port"}]}` (access port first) |
-| POST | `/api/switch/health` | SNMP body | `{"switches":[{"ip","ok","error","name","bad_ports":[{"port","errors","detail"}]}]}` |
+| POST | `/api/switch/health` | SNMP body | `{"switches":[{"ip","ok","error","name","bad_ports":[{"port","errors","half","mbps","detail"}]}]}` |
 | POST | `/api/switch/stp` | SNMP body | `{"switches":[{"ip","ok","error","name","is_root","root_mac","root_port","blocked":[…]}]}` |
 | POST | `/api/snmpscan` | `{"range": "192.0.2.0/24" | "192.0.2.10-192.0.2.50" | "192.0.2.10-50", "community"}` (max 4096 addresses) | `{"scanned","hosts":[{"ip","name","vendor","model","descr"}]}` |
 | POST | `/api/snmpscan/stream` **SSE** | same body | `start {"total"}` → `host {"ip","name","vendor","model","descr"}`… / `progress {"done","total","found"}`… → `done {"scanned","found","secs"}` |
@@ -175,7 +185,7 @@ On Linux these return `501 unsupported` (after input validation).
 
 | Method | Route | Body | Result |
 |---|---|---|---|
-| GET | `/api/service/status` | — | `{"status","supported"}` |
+| GET | `/api/service/status` | — | `{"status","state":"running|stopped|starting|stopping|missing|other|unknown|windows_only","supported"}` |
 | POST | `/api/service/install` | `{"port","lan","account","password"}` | `{"ok"}` — copies the exe to `%ProgramData%\ASK\ask.exe`, creates/updates and starts the `ASK` service |
 | POST | `/api/service/uninstall` | — | `{"ok"}` |
 | GET | `/api/config` | — | `{"values":{…},"path"}` — `pass` and `token` are never returned (`pass_set` tells whether a password exists) |
@@ -183,7 +193,7 @@ On Linux these return `501 unsupported` (after input validation).
 | POST | `/api/config/test` | — | Sends the summary e-mail now → `{"ok"}` |
 
 Allowed configuration keys: `smtp`, `smtp_port`, `ssl` (`1` = STARTTLS, implicit TLS on port 465), `from`, `to`
-(`,`/`;` separated), `user`, `pass` (empty = unchanged), `mail_subject`, `mail_enabled`, `mail_on_problem`,
+(`,`/`;` separated), `user`, `pass` (empty = unchanged), `mail_subject`, `mail_lang` (`fr`, default, or `en`), `mail_enabled`, `mail_on_problem`,
 `mail_every_hours`, `s_ping|s_trace|s_port|s_adrepl|s_diag|s_addiff|s_loop` (`1` = monitored) and their `_int`
 (seconds, min 60), `s_port_port` (port list, e.g. `53, 88, 8000-8002`), `port_host`, `ping_targets`, `geoip_auto`,
 `oui_auto` (`1` = monthly refresh). `token` cannot be changed through the API.

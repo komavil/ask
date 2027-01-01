@@ -3,6 +3,7 @@
 //! (erreurs/CRC/duplex/vitesse), état du spanning-tree. Les équipements sont
 //! interrogés en parallèle (un thread par switch, liste bornée par la validation).
 
+use crate::{msg, Msg};
 use crate::snmp::{self, Val};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -91,7 +92,7 @@ pub struct PortHit {
     pub ip: String,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<Msg>,
     pub name: String,
     pub port: String,
     pub macs_on_port: usize,
@@ -140,7 +141,10 @@ pub fn find_port(mac: &str, ips: &[Ipv4Addr], c: &str) -> FindPort {
 pub struct BadPort {
     pub port: String,
     pub errors: i64,
-    pub detail: String,
+    pub half: bool,
+    /// Débit négocié en Mbit/s (0 = inconnu).
+    pub mbps: i64,
+    pub detail: Msg,
 }
 
 #[derive(Debug, Serialize)]
@@ -148,7 +152,7 @@ pub struct SwitchHealth {
     pub ip: String,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<Msg>,
     pub name: String,
     pub bad_ports: Vec<BadPort>,
 }
@@ -160,6 +164,22 @@ pub struct Switches<T> {
 
 pub fn port_health(ips: &[Ipv4Addr], c: &str) -> Switches<SwitchHealth> {
     Switches { switches: par_map(ips, |ip| health_one(ip, c)) }
+}
+
+/// Port en faute : erreurs, half-duplex ou débit ≤ 10 Mbit/s (`speed` en bit/s) ; `None` si tout va bien.
+pub fn bad_port(port: &str, errors: i64, half: bool, speed: i64) -> Option<BadPort> {
+    let mbps = speed / 1_000_000;
+    let mut r = Vec::new();
+    if errors > 0 {
+        r.push(msg!("health.errors", n = errors));
+    }
+    if half {
+        r.push(msg!("health.half"));
+    }
+    if speed > 0 && speed <= 10_000_000 {
+        r.push(msg!("health.speed", n = mbps));
+    }
+    (!r.is_empty()).then(|| BadPort { port: port.into(), errors, half, mbps, detail: Msg::join(", ", r) })
 }
 
 fn health_one(ip: Ipv4Addr, c: &str) -> SwitchHealth {
@@ -178,21 +198,7 @@ fn health_one(ip: Ipv4Addr, c: &str) -> SwitchHealth {
             let errs = g(&in_err).saturating_add(g(&out_err)).saturating_add(g(&fcs));
             let half = duplex.get(idx).copied() == Some(2);
             let spd = g(&speed);
-            let slow = spd > 0 && spd <= 10_000_000;
-            if errs == 0 && !half && !slow {
-                return None;
-            }
-            let mut r = Vec::new();
-            if errs > 0 {
-                r.push(format!("{errs} erreurs/CRC"));
-            }
-            if half {
-                r.push("half-duplex".into());
-            }
-            if slow {
-                r.push(format!("{} Mbps", spd / 1_000_000));
-            }
-            Some(BadPort { port: pname.clone(), errors: errs, detail: r.join(", ") })
+            bad_port(pname, errs, half, spd)
         })
         .collect();
     bad.sort_by_key(|b| std::cmp::Reverse(b.errors));
@@ -207,7 +213,7 @@ pub struct StpInfo {
     pub ip: String,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<Msg>,
     pub name: String,
     pub is_root: bool,
     pub root_mac: String,

@@ -342,7 +342,7 @@ fn finished(p: Ping) {
     let down = ran.iter().filter(|x| x.up != Some(true)).count();
     let out: String = ran
         .iter()
-        .map(|x| format!("{} ({}) : {} envoyés, {} perdus{}\n", x.host, x.role, x.sent, x.lost, if x.error.is_empty() { String::new() } else { format!(" — {}", x.error) }))
+        .map(|x| format!("{}{}\n", tp("{h} ({r}) : {s} envoyés, {p} perdus", &[("h", x.host.clone()), ("r", role_label(&x.role)), ("s", x.sent.to_string()), ("p", x.lost.to_string())]), if x.error.is_empty() { String::new() } else { format!(" — {}", x.error) }))
         .collect();
     if !ran.is_empty() && !p.demo.get_untracked() {
         let target = ran.iter().map(|x| x.host.as_str()).collect::<Vec<_>>().join(", ");
@@ -351,7 +351,7 @@ fn finished(p: Ping) {
             &target,
             state::now_ms() - start,
             if down > 0 { "ko" } else { "ok" },
-            &if down > 0 { format!("{down} cible(s) injoignable(s)") } else { format!("{} cible(s) répondent", ran.len()) },
+            &if down > 0 { tp("{n} cible(s) injoignable(s)", &[("n", down.to_string())]) } else { tp("{n} cible(s) répondent", &[("n", ran.len().to_string())]) },
             &out,
         );
     }
@@ -753,7 +753,7 @@ pub fn port() -> impl IntoView {
                     }
                     Err(e) => {
                         fail.set(Some(e.message.clone()));
-                        out.push_str(&format!("{p}\terreur\t{}\n", e.message));
+                        out.push_str(&format!("{p}\terror\t{}\n", e.message));
                         rows.update(|v| if let Some(x) = v.iter_mut().find(|x| x.port == p) { x.res = Some(PortResult { port: p, state: "error".into(), message: e.message.clone(), ..Default::default() }); });
                         if e.status == 403 || e.status == 400 { break; }
                     }
@@ -764,7 +764,7 @@ pub fn port() -> impl IntoView {
             let (open, total) = rows.with_untracked(|v| (v.iter().filter(|x| x.res.as_ref().map(|r| r.open).unwrap_or(false)).count(), v.len()));
             let closed: Vec<String> = rows.with_untracked(|v| v.iter().filter(|x| x.res.as_ref().map(|r| !r.open).unwrap_or(false)).map(|x| x.port.to_string()).collect());
             let res = if open == total { "ok" } else if open == 0 { "ko" } else { "warn" };
-            let summary = if closed.is_empty() { format!("{open}/{total} ouverts") } else { format!("{} fermé(s)", closed.join(", ")) };
+            let summary = if closed.is_empty() { tp("{o}/{n} ouverts", &[("o", open.to_string()), ("n", total.to_string())]) } else { tp("{p} fermé(s)", &[("p", closed.join(", "))]) };
             state::summarize("port", if open == total { "ok" } else { "warn" }, if closed.is_empty() { tp("{n} ouverts", &[("n", open.to_string())]) } else { tp("{p} fermé", &[("p", closed.join(", "))]) }, 0);
             state::journal("Test de port", &format!("{h} · {total} ports"), state::now_ms() - t0, res, &summary, &out);
         });
@@ -775,7 +775,7 @@ pub fn port() -> impl IntoView {
         err.set(None);
         fail.set(None);
         demo.set(true);
-        rows.set(sample::PORTS.iter().map(|&(p, open, ms_)| PortRow { port: p, res: Some(PortResult { ip: "192.0.2.11".into(), port: p, open, state: if open { "open".into() } else { "closed".into() }, rtt_ms: Some(ms_), message: if open { String::new() } else { "connexion refusée".into() } }) }).collect());
+        rows.set(sample::PORTS.iter().map(|&(p, open, ms_)| PortRow { port: p, res: Some(PortResult { ip: "192.0.2.11".into(), port: p, open, state: if open { "open".into() } else { "closed".into() }, rtt_ms: Some(ms_), message: if open { String::new() } else { t("connexion refusée") } }) }).collect());
         meta.set(format!("dc-01.corp.example → 192.0.2.11 · {}", state::now_hms()));
     };
     view! {
@@ -862,7 +862,7 @@ pub fn dns() -> impl IntoView {
                 Ok(r) => {
                     let incons = r.answers.iter().filter(|x| x.consistent == Some(false)).count();
                     let out: String = r.answers.iter().map(|x| format!("{}\t{}\t{}\n", x.kind, x.value, x.back.clone().unwrap_or_default())).collect();
-                    state::journal("Résolution DNS", &v, state::now_ms() - t0, if r.answers.is_empty() { "ko" } else if incons > 0 { "warn" } else { "ok" }, &format!("{} réponse(s)", r.answers.len()), &out);
+                    state::journal("Résolution DNS", &v, state::now_ms() - t0, if r.answers.is_empty() { "ko" } else if incons > 0 { "warn" } else { "ok" }, &tp("{n} réponse(s)", &[("n", r.answers.len().to_string())]), &out);
                     state::summarize("dns", if incons > 0 { "warn" } else { "ok" }, tp("{n} réponses", &[("n", r.answers.len().to_string())]), 0);
                     res.set(Some(r));
                 }

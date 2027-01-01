@@ -7,6 +7,7 @@
 //! Scripts PowerShell constants ; les valeurs passent par variables
 //! d'environnement (`$env:ASK_*`), jamais par concaténation dans le script.
 
+use crate::{msg, Msg};
 use crate::{validate, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
@@ -79,7 +80,7 @@ pub struct Clear {
 
 #[derive(Debug, Serialize)]
 pub struct Done {
-    pub ok: String,
+    pub ok: Msg,
 }
 
 /// Plage DHCP ICS : (adresse de la passerelle, masque).
@@ -90,14 +91,14 @@ pub fn check_ics(p: &IcsOn) -> Result<(String, String, Scope)> {
     let public = validate::windows_alias(&p.public)?;
     let private = validate::windows_alias(&p.private)?;
     if public == private {
-        return Err(Error::invalid("la carte Internet et la carte partagée doivent être différentes"));
+        return Err(Error::invalid(msg!("share.same")));
     }
-    let scope = match validate::opt_ipv4("IP de plage DHCP", &p.scope)? {
+    let scope = match validate::opt_ipv4(msg!("share.f_scope"), &p.scope)? {
         None => None,
         Some(ip) => {
             let prefix = p.prefix.unwrap_or(24);
             if !(1..=30).contains(&prefix) {
-                return Err(Error::invalid("préfixe DHCP invalide (1 à 30)"));
+                return Err(Error::invalid(msg!("share.prefix_dhcp")));
             }
             Some((ip, validate::prefix_to_mask(prefix)?))
         }
@@ -111,18 +112,18 @@ pub type ManualValid = (String, Ipv4Addr, u8, String, u32, u16, String);
 pub fn check_manual(p: &Manual) -> Result<ManualValid> {
     let ad = validate::windows_alias(&p.ad)?;
     let wan = validate::windows_alias(&p.wan)?;
-    let ip = validate::ipv4("adresse IP", &p.ip)?;
+    let ip = validate::ipv4(msg!("field.ip"), &p.ip)?;
     let prefix = p.prefix.unwrap_or(24);
     if !(1..=32).contains(&prefix) {
-        return Err(Error::invalid("préfixe invalide (1 à 32)"));
+        return Err(Error::invalid(msg!("share.prefix")));
     }
     let mtu = p.mtu.unwrap_or(1500);
     if !(576..=9216).contains(&mtu) {
-        return Err(Error::invalid("MTU invalide (576 à 9216)"));
+        return Err(Error::invalid(msg!("share.mtu")));
     }
     let vlan = p.vlan.unwrap_or(0);
     if vlan > 4094 {
-        return Err(Error::invalid("VLAN invalide (0 à 4094)"));
+        return Err(Error::invalid(msg!("share.vlan")));
     }
     let mask = u32::from(validate::prefix_to_mask(prefix)?);
     let net = format!("{}/{prefix}", Ipv4Addr::from(u32::from(ip) & mask));
@@ -133,7 +134,7 @@ pub fn check_manual(p: &Manual) -> Result<ManualValid> {
 mod imp {
     use super::*;
     fn no() -> Error {
-        crate::error::windows_only("Partage de connexion")
+        crate::error::windows_only(msg!("share.f_feature"))
     }
     pub fn adapters() -> Result<Vec<Adapter>> {
         Err(no())
@@ -224,27 +225,36 @@ if($env:ASK_SCOPE){
 $s=New-Object -ComObject HNetCfg.HNetShare
 function G($n){foreach($c in $s.EnumEveryConnection){if($s.NetConnectionProps.Invoke($c).Name -eq $n){return $c}}}
 $cp=G $pub; $cv=G $priv
-if(-not $cp){throw "carte Internet '$pub' introuvable"}
-if(-not $cv){throw "carte partagée '$priv' introuvable"}
+if(-not $cp){throw "share.no_public"}
+if(-not $cv){throw "share.no_private"}
 $s.INetSharingConfigurationForINetConnection.Invoke($cp).EnableSharing(0)
 $s.INetSharingConfigurationForINetConnection.Invoke($cv).EnableSharing(1)"#;
 
     pub fn ics_on(p: &IcsOn) -> Result<Done> {
         let (public, private, scope) = check_ics(p)?;
         let (scope_s, mask_s) = scope.map(|(a, m)| (a.to_string(), m.to_string())).unwrap_or_default();
-        ps(PS_ICS_ON, &[("ASK_PUB", &public), ("ASK_PRIV", &private), ("ASK_SCOPE", &scope_s), ("ASK_MASK", &mask_s)])?;
+        ps(PS_ICS_ON, &[("ASK_PUB", &public), ("ASK_PRIV", &private), ("ASK_SCOPE", &scope_s), ("ASK_MASK", &mask_s)]).map_err(|e| {
+            let t = e.to_string();
+            if t.contains("share.no_public") {
+                Error::not_found(msg!("share.no_public", n = &public))
+            } else if t.contains("share.no_private") {
+                Error::not_found(msg!("share.no_private", n = &private))
+            } else {
+                e
+            }
+        })?;
         Ok(Done {
             ok: if scope_s.is_empty() {
-                "Partage ICS activé : le PC branché reçoit une IP de la plage par défaut de Windows et Internet.".into()
+                msg!("share.ics_default")
             } else {
-                format!("Partage ICS activé avec plage DHCP {scope_s} / {mask_s} : le PC branché reçoit une IP dans ce sous-réseau et Internet.")
+                msg!("share.ics_scope", ip = &scope_s, mask = &mask_s)
             },
         })
     }
 
     pub fn ics_off() -> Result<Done> {
         ps(&format!("$ErrorActionPreference='Stop'\n{PS_DISABLE_ALL}"), &[])?;
-        Ok(Done { ok: "Partage ICS désactivé.".into() })
+        Ok(Done { ok: msg!("share.ics_off") })
     }
 
     const PS_MANUAL: &str = r#"$ErrorActionPreference='Stop'
@@ -264,7 +274,7 @@ New-NetNat -Name ASKShare -InternalIPInterfaceAddressPrefix $env:ASK_NET | Out-N
         let (ad, ip, prefix, net, mtu, vlan, wan) = check_manual(p)?;
         let (ip_s, prefix_s, mtu_s, vlan_s) = (ip.to_string(), prefix.to_string(), mtu.to_string(), vlan.to_string());
         ps(PS_MANUAL, &[("ASK_AD", &ad), ("ASK_WAN", &wan), ("ASK_IP", &ip_s), ("ASK_PREFIX", &prefix_s), ("ASK_MTU", &mtu_s), ("ASK_VLAN", &vlan_s), ("ASK_NET", &net)])?;
-        Ok(Done { ok: format!("Port configuré ({ip}/{prefix}, MTU {mtu}, VLAN {vlan}) et NAT actif. Configurer le PC branché en statique (passerelle {ip}).") })
+        Ok(Done { ok: msg!("share.manual", ip = ip, prefix = prefix, mtu = mtu, vlan = vlan) })
     }
 
     const PS_CLEAR: &str = r#"$ad=$env:ASK_AD; $wan=$env:ASK_WAN
@@ -279,7 +289,7 @@ if($wan){ try { $wif=(Get-NetAdapter -Name $wan).ifIndex; Set-NetIPInterface -In
         let opt = |s: &str| if s.trim().is_empty() { Ok(String::new()) } else { validate::windows_alias(s) };
         let (ad, wan) = (opt(&p.ad)?, opt(&p.wan)?);
         ps(PS_CLEAR, &[("ASK_AD", &ad), ("ASK_WAN", &wan)])?;
-        Ok(Done { ok: "Partage arrêté (ICS off, NAT supprimé, IP/routage réinitialisés).".into() })
+        Ok(Done { ok: msg!("share.cleared") })
     }
 
     const PS_STATE: &str = r#"function Info($tag,$n){
