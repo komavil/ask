@@ -1095,5 +1095,13 @@
  "■ arrêté": "■ stopped",
  "✓ terminé": "✓ finished",
  "✓ terminé (simulation : rien n'a été modifié)": "✓ finished (simulation: nothing was changed)",
- "✖ terminé avec le code {c}": "✖ finished with code {c}"
+ "✖ terminé avec le code {c}": "✖ finished with code {c}",
+ "1722 · RPC indisponible": "1722 \u00b7 RPC unavailable",
+ "1256 · serveur distant indisponible": "1256 \u00b7 remote server unavailable",
+ "8524 · DSA introuvable (DNS)": "8524 \u00b7 DSA not found (DNS)",
+ "8453 · accès refusé (réplication)": "8453 \u00b7 access denied (replication)",
+ "8606 · objets persistants (lingering)": "8606 \u00b7 lingering objects",
+ "1908 · contrôleur de domaine introuvable": "1908 \u00b7 domain controller not found",
+ "5 · accès refusé": "5 \u00b7 access denied",
+ "Francfort": "Frankfurt"
 }

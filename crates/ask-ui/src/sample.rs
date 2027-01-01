@@ -4,6 +4,7 @@
 //! 198.51.100.x, 203.0.113.x) et privées 10.x, domaines RFC 2606, AS de documentation (64496–64511).
 //! Les écrans Active Directory, Interface locale et Carte utilisent les démonstrations de l'API (`?demo=1`).
 
+use crate::i18n::t;
 use crate::model::*;
 
 /// Cibles ping d'exemple : (cible, nom, rôle, répond, RTT moyen).
@@ -41,8 +42,8 @@ pub fn trace_hops() -> Vec<Hop> {
         hop(2, "192.0.2.1", "", "FR", "Paris", "48.86", "2.35", "AS64496 EXAMPLE-ISP", 4.1),
         hop(3, "192.0.2.17", "core1.par.example-isp.net", "FR", "Paris", "48.86", "2.35", "AS64496 EXAMPLE-ISP", 5.8),
         hop(4, "198.51.100.1", "par-ix.example-transit.net", "FR", "Paris", "48.86", "2.35", "AS64500 EXAMPLE-TRANSIT", 7.2),
-        hop(5, "198.51.100.5", "fra1.example-transit.net", "DE", "Francfort", "50.11", "8.68", "AS64500 EXAMPLE-TRANSIT", 14.9),
-        hop(6, "198.51.100.9", "fra2.example-transit.net", "DE", "Francfort", "50.11", "8.68", "AS64500 EXAMPLE-TRANSIT", 15.7),
+        hop(5, "198.51.100.5", "fra1.example-transit.net", "DE", &t("Francfort"), "50.11", "8.68", "AS64500 EXAMPLE-TRANSIT", 14.9),
+        hop(6, "198.51.100.9", "fra2.example-transit.net", "DE", &t("Francfort"), "50.11", "8.68", "AS64500 EXAMPLE-TRANSIT", 15.7),
         hop(7, "", "", "", "", "", "", "", 0.0),
         hop(8, "203.0.113.1", "ams-edge.example-cdn.net", "NL", "Amsterdam", "52.37", "4.90", "AS64510 EXAMPLE-CDN", 17.0),
         hop(9, "203.0.113.33", "", "NL", "Amsterdam", "52.37", "4.90", "AS64510 EXAMPLE-CDN", 17.4),

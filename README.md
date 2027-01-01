@@ -8,6 +8,10 @@
 **Network and Active Directory toolbox for administrators.** One executable, nothing to install: run it, the interface
 opens in the browser. Alpha version.
 
+| Active Directory replication | Traceroute |
+|---|---|
+| ![Active Directory replication](docs/screenshots/replication-dark.png) | ![Traceroute](docs/screenshots/traceroute-dark.png) |
+
 ## Download
 
 [Latest release](https://github.com/komavil/ask/releases/latest)

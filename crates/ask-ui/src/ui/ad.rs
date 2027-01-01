@@ -50,13 +50,13 @@ fn short_time(s: &str) -> String {
 
 fn status_text(code: &str) -> String {
     match code.trim() {
-        "1722" => "1722 · RPC indisponible".into(),
-        "1256" => "1256 · serveur distant indisponible".into(),
-        "8524" => "8524 · DSA introuvable (DNS)".into(),
-        "8453" => "8453 · accès refusé (réplication)".into(),
-        "8606" => "8606 · objets persistants (lingering)".into(),
-        "1908" => "1908 · contrôleur de domaine introuvable".into(),
-        "5" => "5 · accès refusé".into(),
+        "1722" => t("1722 · RPC indisponible"),
+        "1256" => t("1256 · serveur distant indisponible"),
+        "8524" => t("8524 · DSA introuvable (DNS)"),
+        "8453" => t("8453 · accès refusé (réplication)"),
+        "8606" => t("8606 · objets persistants (lingering)"),
+        "1908" => t("1908 · contrôleur de domaine introuvable"),
+        "5" => t("5 · accès refusé"),
         c => c.to_string(),
     }
 }
