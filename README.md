@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+**by [Komavil](https://komavil.eu)** · [GitHub](https://github.com/komavil) · [YouTube](https://www.youtube.com/@komavil)
+
 **Network and Active Directory toolbox for administrators.** One executable, nothing to install: run it, the interface
 opens in the browser. Alpha version.
 
